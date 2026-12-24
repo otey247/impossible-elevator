@@ -1,7 +1,10 @@
 // End-to-end: start, ride floors, walk out and back through the portal, reveal 13, run the finale.
-import { chromium } from 'playwright-core';
+import { mkdirSync } from 'node:fs';
+import { launch } from './browser.mjs';
+
+mkdirSync('shots', { recursive: true });
 const base = process.env.BASE || 'http://127.0.0.1:4173/';
-const browser = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium', args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required'] });
+const browser = await launch();
 const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(`[${m.type()}] ${m.text()}`); });

@@ -1,64 +1,129 @@
 # The Impossible Elevator
 
-A first-person Three.js (r186) experience. You stand in a small elevator cab. Each button opens the
-doors onto a world that cannot physically be there, and every doorway is a live stencil portal, so
-the view out of the cab is continuous with the place you walk into.
+**Ride a small elevator to places that could not fit inside the building.**
 
-## Floors
+Press a floor button and the doors open on a redwood forest, a sunken temple or a station deck above the Earth. Each doorway is a live view of the place behind it, so you can walk straight through without a loading screen or a cut. After you visit three floors, a button for floor 13 appears.
 
-| Button | Floor | What is there |
-|---|---|---|
-| L | The Lobby | Art-deco hotel lobby, rain on the street, a directory with 13 scratched out |
-| 2 | The Old Growth | Redwoods, god rays, a creek; a doorway leads to 7 |
-| 7 | The Deep | Sunken temple, whale, kelp, caustics; a doorway leads back to 2 |
-| 9 | The Mirror Flats | Salt-flat mirror at dusk, storm clouds, a set table; a doorway leads to 12 |
-| 12 | Low Orbit | Station deck over the Earth, aurora, solar wings; a doorway leads to 9 |
-| 21 | The Infinite Library | Endless hexagonal galleries, a flock of flying books; a doorway leads to 44 |
-| 44 | The Polar Night | Aurora over black ice, a ship frozen in place; a doorway leads to 21 |
-| -3 | Decades Later | This same cab, abandoned, with a hatch open onto a 170 m shaft |
-| 13 | (does not exist) | Appears after you visit three floors. The cab unfolds into an endless lattice of elevators |
+**Built for:** anyone with a browser and a few minutes, and developers interested in portal rendering with Three.js.
 
-Controls: drag to look around, WASD or the arrow keys to move, click a button (or aim and press E),
-M to mute, H for help. Shift runs and Space jumps (a long, slow jump in orbit). Underwater, Space
-and C swim up and down.
+[Report an issue](https://github.com/otey247/impossible-elevator/issues) · [Architecture](docs/architecture.md) · [How to add a floor](docs/FLOOR_GUIDE.md)
 
-## Run, build, test
+## See it in action
+
+![Inside the elevator at floor 7, with the doors open on a sandy sea floor where a whale and a manta ray swim past, and the button panel on the right wall](docs/readme/assets/hero.webp)
+
+| Choose a floor | Walk out into it |
+| --- | --- |
+| ![The floor list with nine floors from 44 to -3, showing which are visited, which is new and where you are](docs/readme/assets/feature-floor-list.webp) | ![Redwood forest on floor 2 with sunlight between the trunks and ferns on the ground](docs/readme/assets/feature-old-growth.webp) |
+| **Floor 12, Low Orbit** | **Floor 21, The Infinite Library** |
+| ![The Earth at sunrise seen from a station deck on floor 12, with an aurora on the horizon](docs/readme/assets/feature-low-orbit.webp) | ![A library atrium on floor 21 with books flying overhead](docs/readme/assets/feature-library.webp) |
+| **Floor 13, after three floors** | **On a phone** |
+| ![The elevator unfolded flat on floor 13, with a miniature building of elevator shafts standing on its floor](docs/readme/assets/feature-floor-13.webp) | ![Three phone screens: the start screen, the doors open on floor 2, and the floor list](docs/readme/assets/feature-phone.webp) |
+
+A complete visit:
+
+1. Select **Enter the elevator**, then a button on the wall or **Choose a floor**.
+2. When the doors open, walk out and look around.
+3. Select **Return to the elevator** from anywhere to continue.
+4. After three floors, ride to floor 13. The sequence runs for about 85 seconds and can be skipped.
+
+## Key capabilities
+
+- **Eight floors and a hidden ninth:** a lobby, forest, sea floor, salt flat, orbit, library, polar night, the same elevator decades later, and floor 13.
+- **Continuous doorways:** the view through every door is the real place behind it, seen from where you stand. Six floors also connect directly to each other.
+- **A way to play for each input:** mouse, keyboard alone, touch, or single clicks without dragging.
+- **Sound that follows the doors:** each floor is heard through the doorway before you walk in. Recorded announcements have captions.
+- **Comfort settings:** reduce motion and flicker, captions, sound and look speed. The first follows your system setting until you change it.
+- **One file to share:** the build is a single HTML page of about 1.9 MB with all code, sound and textures inside.
+
+## Quick start
+
+To play without installing anything, download [build/impossible-elevator.html](build/impossible-elevator.html) and open it in a browser.
+
+To run it from source:
 
 ```bash
+git clone https://github.com/otey247/impossible-elevator.git
+cd impossible-elevator
 npm install
-npm run dev            # http://localhost:5173
-npm run build          # dist/index.html, one self-contained file (about 1.8 MB)
+npm run dev
 ```
 
-Test scripts (Playwright against `/opt/pw-browsers/chromium`; set `BASE` to a served build):
+**Expected result:** the terminal prints `Local: http://127.0.0.1:5173/`. Open that address, wait for the floors to load, and **Enter the elevator** appears.
 
-- `scripts/tour.mjs` visits every floor from the cab and from outside, and prints draw calls, triangles and console errors.
-- `scripts/e2e.mjs` plays the whole thing: rides, walking out through a portal and back, the 13 reveal, the finale and the return to the lobby.
-- `scripts/walk.mjs` walks out of the cab on one floor (`FLOOR=-3`).
-- `scripts/shot.mjs` and `scripts/start.mjs` take single screenshots.
+For versions and browser requirements, see [Prerequisites and compatibility](#prerequisites-and-compatibility).
 
-Debug URL flags: `?only=2,7` builds only those floors, `?at=21` starts standing in a floor,
-`?floor=21` starts in the cab at that floor, and `?frozen` stops the loop so tests can step it with
-`window.__advance(seconds)`.
+## Prerequisites and compatibility
 
-## How it works
+| Requirement | Supported version or configuration |
+| --- | --- |
+| Node.js | 20.19 or later, or 22.12 or later (required by Vite 8). Checked with 22.23 |
+| Package manager | npm, using the included `package-lock.json` |
+| Browser | WebGL 2 with a stencil buffer. Checked in Chromium. Firefox and Safari have not been checked |
+| Graphics | A dedicated or recent integrated GPU is recommended. Resolution drops automatically when the frame rate stays below 40 |
+| Services | None |
 
-- `src/core/renderer.js`: recursive stencil portals. Each visible portal is masked into the
-  stencil, its linked world is drawn through a virtual camera with an oblique clip plane, and this
-  repeats to depth 3. Mirrors are portals linked to themselves through a reflection.
-- `src/core/doorways.js` pairs the freestanding doorways between floors, and `src/core/landing.js`
-  builds the elevator door on each floor's side.
-- `src/finale/`: the floor 13 sequence. The cab unfolds, a second elevator arrives on its own shaft,
-  and the camera zooms through a lattice of nested buildings (a Droste loop) and back into the cab.
-- `src/core/audio.js`: HRTF spatial audio. Each world has its own bus, which is only connected while
-  you can hear it.
-- `src/floors/*`: one module per floor (see `docs/FLOOR_GUIDE.md` for the contract).
-- Voice: every line in `scripts/voice/lines.json` was generated with Kokoro-82M (voice `af_heart`,
-  speed 0.92) by `scripts/voice/gen_voice.py`. The lines were mastered by `proc.py` and baked
-  into `src/assets/voice/`.
+Three.js is held to version 0.186 because the portal cameras depend on how that version builds view matrices. See [Portal cameras](docs/architecture.md#portal-cameras) before upgrading.
 
-## Gotcha worth knowing
+## Architecture
 
-In three r186, `Camera.updateMatrixWorld` removes scale from the view matrix, which silently
-cancels a mirror's reflection. Portal cameras set `matrixWorldAutoUpdate = false` and manage their
-own matrices.
+![Architecture diagram: the interface and the player drive the elevator, which links the car door to one of eight floors. The portal renderer draws the car and the linked floor, and audio follows the same link](docs/readme/assets/architecture.svg)
+
+The elevator is a state machine that decides which floor sits behind the car door. The renderer masks each visible doorway into the stencil buffer and draws the linked world through a matching camera, up to three doorways deep. The player moves between worlds by crossing a doorway plane, so there is nothing to load on the way.
+
+For component responsibilities and decisions, see [Architecture](docs/architecture.md).
+
+## Development and testing
+
+```bash
+npm run build              # writes dist/index.html
+npm run preview            # serves the build at http://127.0.0.1:4173
+```
+
+With the preview running, use a second terminal:
+
+```bash
+npm test                   # what a visitor can do, on desktop, phone and by keyboard
+npm run test:tour          # every floor from the car and from outside, with draw calls
+npm run test:playthrough   # one full visit, including floor 13
+```
+
+**Tests:** the scripts in `scripts/` drive the real app in Google Chrome with software rendering, so they do not need a GPU. Set `CHROME=/path/to/chrome` to use another Chromium build. They check behavior and console errors. They do not measure frame rate on real hardware.
+
+**README images:** `npm run screenshots` captures them from the running app into `shots/readme/`.
+
+**Development conventions:** read [Contributing](CONTRIBUTING.md) before submitting a change.
+
+## Configuration and security
+
+There are no environment variables, accounts or servers. URL flags change what loads, which is useful during development:
+
+| Flag | Required | Purpose |
+| --- | --- | --- |
+| `?only=2,7` | No | Load only these floors |
+| `?floor=21` | No | Start in the elevator at this floor with the doors open |
+| `?at=21` | No | Start standing on this floor |
+| `?q=low` | No | Render at one pixel per CSS pixel |
+
+**Stored data:** settings and visited floors are kept in this browser's local storage. **Clear visited floors** in the menu resets the visits. The app does not send them anywhere.
+
+**Outside requests:** the page asks Google Fonts for two typefaces. Without them it uses system fonts and works the same.
+
+See [Configuration](docs/configuration.md) for every flag and setting.
+
+## Documentation and support
+
+- [Architecture and technical decisions](docs/architecture.md)
+- [Configuration reference](docs/configuration.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [How to add a floor](docs/FLOOR_GUIDE.md)
+- [UX review](docs/ux/review.md) and [copy changes](docs/ux/copy-changes.md)
+- [Issue tracker](https://github.com/otey247/impossible-elevator/issues)
+
+## Contributing
+
+This is a private repository. Collaborators can open a pull request against `main`. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, conventions and checks.
+
+## License
+
+No license file has been added, so reuse outside this repository needs the owner's permission. The `license` field in `package.json` is npm's default value.

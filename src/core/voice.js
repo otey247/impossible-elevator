@@ -66,11 +66,21 @@ export class Voice {
 
   duration(key) { const b = this.buffers[key]; return b ? b.duration : 0; }
 
-  /** Play a clip through the cab speaker. Returns the clip duration (s). */
+  /** Cut the current announcement short. */
+  stop() {
+    try { this.current?.stop(); } catch { /* already ended */ }
+    this.current = null;
+  }
+
+  /** Play a clip through the cab speaker. The caption shows even when the audio can't play. Returns the duration (s). */
   announce(key, elevator, { delay = 0, caption = true, rate = 1, gain = 1 } = {}) {
     const a = this.audio;
     const buf = this.buffers[key];
-    if (!a.ready || !buf) return 0;
+    if (!a.ready || !buf) {
+      const read = 1 + CLIPS[key][1].split(' ').length * 0.35; // no recording to time against: allow for reading
+      if (caption && this.hud) setTimeout(() => this.hud.caption(CLIPS[key][1], read), delay * 1000);
+      return read;
+    }
     if (!this._wired && elevator) { this.out.connect(elevator.speaker.node); this._wired = true; }
     const src = a.ctx.createBufferSource();
     src.buffer = buf;

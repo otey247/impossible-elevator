@@ -1,9 +1,12 @@
 // Load the app once, then visit every floor: cab view (doors open) + outside view.
 // node scripts/tour.mjs [outPrefix] [w] [h]   env: BASE, ONLY (comma ids), VIEWS (hero,out)
-import { chromium } from 'playwright-core';
+import { mkdirSync } from 'node:fs';
+import { launch } from './browser.mjs';
+
+mkdirSync('shots', { recursive: true });
 const [prefix = 'shots/tour', w = '1280', h = '720'] = process.argv.slice(2);
 const base = process.env.BASE || 'http://127.0.0.1:4173/';
-const browser = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium', args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+const browser = await launch();
 const page = await browser.newPage({ viewport: { width: +w, height: +h } });
 const errors = [];
 page.on('console', (m) => { const t = m.text(); if (m.type() === 'error' || m.type() === 'warning') errors.push(`[${m.type()}] ${t}`); else if (/built in/.test(t)) console.log(t); });

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { settings } from './settings.js';
 
 const _v = new THREE.Vector3();
 const _a = new THREE.Vector3();
@@ -9,8 +10,9 @@ const _ray = new THREE.Raycaster();
 const _ndc = new THREE.Vector2();
 
 /**
- * First-person controller with drag-look (mouse/touch), WASD + virtual joystick,
- * walk / swim / low-gravity modes, collisions and seamless portal traversal.
+ * First-person controller: look by dragging or with the arrow keys, move with WASD, the
+ * virtual joystick or by clicking a spot. Walk / swim / low-gravity modes, collisions and
+ * seamless portal traversal.
  */
 export class Player {
   constructor(camera, dom) {
@@ -41,6 +43,7 @@ export class Player {
     this.hover = null;
     this.cinematic = null; // when set: { matrixWorld } drives the camera directly
     this.touchUI = null;
+    this.route = null; // click-to-walk: { points: Vector3[], turn, t, best }
     this.sensitivity = 0.0032;
     this.stepTimer = 0;
     this.onStep = null;
@@ -52,16 +55,19 @@ export class Player {
     if (pos) this.pos.copy(pos);
     if (yaw !== undefined) this.yaw = yaw;
     this.vel.set(0, 0, 0);
+    this.route = null;
   }
 
   /* ---------------- input ---------------- */
   _bindInput() {
     const dom = this.dom;
     window.addEventListener('keydown', (e) => {
-      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.target.closest?.('dialog')) return;
+      // Enter and Space belong to the focused control, not to the world behind it
+      if ((e.code === 'Enter' || e.code === 'Space') && e.target.closest?.('button, input, summary')) return;
       this.keys.add(e.code);
-      if (e.code === 'KeyE' || e.code === 'Enter') this._interactCenter();
-      if (['ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
+      if (!e.repeat && (e.code === 'KeyE' || e.code === 'Enter')) this._interactCenter();
+      if (e.target === dom && /^(Arrow|Page|Space)/.test(e.code)) e.preventDefault();
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => this.keys.clear());
@@ -154,8 +160,72 @@ export class Player {
 
   _interactAt(x, y) {
     if (!this.enabled) return;
-    const it = this._pick((x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1);
+    const nx = (x / window.innerWidth) * 2 - 1, ny = -(y / window.innerHeight) * 2 + 1;
+    const it = this._pick(nx, ny);
     if (it && it.onPress) { it.onPress(); if (this.onInteract) this.onInteract(it); }
+    else this._goToward(nx, ny);
+  }
+
+  /**
+   * Walk to the spot under the pointer, turning to face it. This is the way to look and
+   * walk without dragging. Inside the cab it only turns, unless the click is through a doorway.
+   */
+  _goToward(ndcX, ndcY) {
+    const w = this.world;
+    if (!w || !this.moveEnabled) return;
+    _ndc.set(ndcX, ndcY);
+    _ray.setFromCamera(_ndc, this.camera);
+    const { origin: o, direction: d } = _ray.ray;
+    const swim = w.movement === 'swim';
+
+    let points = null;
+    for (const p of w.portals) {
+      if (!p.traversable || !p.isActive()) continue;
+      const hit = _ray.ray.intersectPlane(p.plane, new THREE.Vector3());
+      if (!hit || p.plane.distanceToPoint(o) <= 0 || hit.distanceTo(o) > 14 || !p.containsProjected(hit, 0)) continue;
+      const c = p.position.clone();
+      c.y = this.pos.y;
+      const n = p.plane.normal;
+      points = [c.clone().addScaledVector(n, 0.5), c.clone().addScaledVector(n, -1.7)];
+      break;
+    }
+    if (!points) {
+      const reach = !w.floor ? 0 : swim ? 6 : 12;
+      const end = new THREE.Vector3().copy(o).addScaledVector(d, Math.max(reach, 1));
+      for (let s = 0.4; s < reach && !swim; s += 0.2) {
+        end.copy(o).addScaledVector(d, s);
+        if (end.y <= w.groundHeight(end.x, end.z)) break;
+      }
+      if (swim) end.y -= this.eye;
+      points = [end];
+      if (!reach) points.turnOnly = true;
+    }
+    this.route = { points, turnOnly: !!points.turnOnly, turn: true, swim, t: 0, best: Infinity, stuck: 0 };
+  }
+
+  /** Direction (world space, length 0..1) wanted by the current route; ends the route when done. */
+  _followRoute(dt) {
+    const r = this.route;
+    r.t += dt;
+    const to = _v.copy(r.points[0]).sub(this.pos);
+    if (!r.swim) to.y = 0;
+    if (r.turn) {
+      const face = r.points[r.points.length - 1];
+      const want = Math.atan2(-(face.x - this.pos.x), -(face.z - this.pos.z));
+      const diff = Math.atan2(Math.sin(want - this.yaw), Math.cos(want - this.yaw));
+      if (Math.hypot(face.x - this.pos.x, face.z - this.pos.z) > 0.6) this.yaw += diff * (1 - Math.exp(-dt * 3.5));
+      if (r.turnOnly && Math.abs(diff) < 0.01) this.route = null;
+    }
+    if (r.turnOnly) { if (r.t > 2) this.route = null; return _dir.set(0, 0, 0); }
+    const dist = to.length();
+    if (dist < 0.25) {
+      r.points.shift(); r.best = Infinity; r.stuck = 0;
+      if (!r.points.length) this.route = null;
+      return _dir.set(0, 0, 0);
+    }
+    if (dist < r.best - 0.05) { r.best = dist; r.stuck = 0; } else r.stuck += dt;
+    if (r.stuck > 0.8 || r.t > 15) this.route = null; // a wall or a tree is in the way
+    return _dir.copy(to).divideScalar(dist);
   }
 
   _interactCenter() {
@@ -164,12 +234,14 @@ export class Player {
     if (it && it.onPress) { it.onPress(); if (this.onInteract) this.onInteract(it); }
   }
 
-  /** What is currently hovered (mouse pointer on desktop, screen centre otherwise). */
+  /** What a press would act on: under the mouse pointer, else at the centre dot. Touch presses directly. */
   updateHover() {
     let it = null;
-    if (this.enabled) {
-      if (this.pointer.mode === 'mouse' && this.pointer.inside && document.pointerLockElement !== this.dom) {
+    this.hoverAt = null;
+    if (this.enabled && this.pointer.mode === 'mouse') {
+      if (this.pointer.inside && document.pointerLockElement !== this.dom) {
         it = this._pick((this.pointer.x / window.innerWidth) * 2 - 1, -(this.pointer.y / window.innerHeight) * 2 + 1);
+        if (it) this.hoverAt = this.pointer;
       }
       if (!it) it = this._pick(0, 0);
     }
@@ -187,8 +259,15 @@ export class Player {
     if (!w) return;
     // look
     if (this.lookEnabled) {
-      this.yaw -= this.lookDelta.x * this.sensitivity;
-      this.pitch -= this.lookDelta.y * this.sensitivity;
+      const s = this.sensitivity * settings.look;
+      if (this.route && this.lookDelta.lengthSq() > 0) this.route.turn = false;
+      this.yaw -= this.lookDelta.x * s;
+      this.pitch -= this.lookDelta.y * s;
+      const turn = 1.7 * settings.look * dt;
+      if (this.keys.has('ArrowLeft')) this.yaw += turn;
+      if (this.keys.has('ArrowRight')) this.yaw -= turn;
+      if (this.keys.has('PageUp')) this.pitch += turn * 0.7;
+      if (this.keys.has('PageDown')) this.pitch -= turn * 0.7;
       this.pitch = THREE.MathUtils.clamp(this.pitch, -1.45, 1.45);
     }
     this.lookDelta.set(0, 0);
@@ -198,13 +277,19 @@ export class Player {
     if (this.moveEnabled && this.enabled) {
       if (k.has('KeyW') || k.has('ArrowUp')) fz -= 1;
       if (k.has('KeyS') || k.has('ArrowDown')) fz += 1;
-      if (k.has('KeyA') || k.has('ArrowLeft')) fx -= 1;
-      if (k.has('KeyD') || k.has('ArrowRight')) fx += 1;
+      if (k.has('KeyA')) fx -= 1;
+      if (k.has('KeyD')) fx += 1;
       fx += this.joy.x; fz += this.joy.y;
       if (k.has('Space')) fy += 1;
       if (k.has('KeyC') || k.has('ControlLeft') || k.has('KeyQ')) fy -= 1;
       fy += this.joyVertical;
-    }
+      if (fx || fz || fy || k.has('ArrowLeft') || k.has('ArrowRight')) this.route = null;
+      if (this.route) {
+        const d = this._followRoute(dt);
+        const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
+        fx = c * d.x - s * d.z; fz = s * d.x + c * d.z; fy = d.y;
+      }
+    } else this.route = null;
     const len = Math.hypot(fx, fz);
     if (len > 1) { fx /= len; fz /= len; }
     const run = k.has('ShiftLeft') || k.has('ShiftRight');
@@ -289,7 +374,9 @@ export class Player {
   _teleport(p) {
     p.transferMatrix(_m);
     this.pos.applyMatrix4(_m);
-    this.vel.transformDirection(_m).multiplyScalar(this.vel.length());
+    const speed = this.vel.length();
+    this.vel.transformDirection(_m).multiplyScalar(speed);
+    if (this.route) for (const q of this.route.points) q.applyMatrix4(_m);
     _dir.set(0, 0, -1).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.yaw).transformDirection(_m);
     this.yaw = Math.atan2(-_dir.x, -_dir.z);
     const from = this.world;
@@ -305,15 +392,17 @@ export class Player {
       c.updateMatrixWorld(true);
       return;
     }
-    const bobY = this.world && this.world.movement === 'swim' ? 0 : Math.sin(this.bob * 2) * 0.022;
-    const bobX = Math.cos(this.bob) * 0.012;
-    const s = this.shake;
+    const k = settings.calm ? 0 : 1; // no head bob, shake or sway when motion is reduced
+    const swim = !!this.world && this.world.movement === 'swim';
+    const bobY = swim ? 0 : Math.sin(this.bob * 2) * 0.022 * k;
+    const bobX = Math.cos(this.bob) * 0.012 * k;
+    const s = this.shake * k;
     c.position.set(
-      this.pos.x + Math.cos(this.yaw) * bobX + (Math.random() - 0.5) * s * 0.012 + this.extraOffset.x,
-      this.pos.y + this.eye + bobY + (Math.random() - 0.5) * s * 0.012 + this.extraOffset.y,
-      this.pos.z - Math.sin(this.yaw) * bobX + this.extraOffset.z,
+      this.pos.x + Math.cos(this.yaw) * bobX + (Math.random() - 0.5) * s * 0.012 + this.extraOffset.x * k,
+      this.pos.y + this.eye + bobY + (Math.random() - 0.5) * s * 0.012 + this.extraOffset.y * k,
+      this.pos.z - Math.sin(this.yaw) * bobX + this.extraOffset.z * k,
     );
-    c.rotation.set(this.pitch + (Math.random() - 0.5) * s * 0.002, this.yaw, (this.world && this.world.movement === 'swim') ? Math.sin(t * 0.6) * 0.02 : 0);
+    c.rotation.set(this.pitch + (Math.random() - 0.5) * s * 0.002, this.yaw, swim ? Math.sin(t * 0.6) * 0.02 * k : 0);
     c.updateMatrixWorld(true);
   }
 

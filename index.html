@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>The Impossible Elevator</title>
-  <meta name="description" content="A tiny elevator whose doors open onto places that cannot possibly be on the other side." />
+  <meta name="description" content="Ride a small elevator to eight places that could not fit inside the building. A first-person 3D world that runs in the browser." />
   <meta name="theme-color" content="#0a0a0a" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%226%22 fill=%22%230a0a0a%22/%3E%3Crect x=%229%22 y=%227%22 width=%226%22 height=%2218%22 fill=%22%23f4f2ee%22/%3E%3Crect x=%2217%22 y=%227%22 width=%226%22 height=%2218%22 fill=%22%23ffb547%22/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -12,82 +12,127 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet" />
 </head>
 <body>
-  <canvas id="gl"></canvas>
+  <canvas id="gl" tabindex="-1" aria-label="3D view from inside the elevator">Your browser can't show the 3D view.</canvas>
 
-  <section id="start">
+  <main id="start">
     <div class="start-inner">
-      <div class="brand">
-        <span class="mark" aria-hidden="true"><i></i><i></i></span>
-        <span>Halcyon Lift Co. &nbsp;/&nbsp; Car Nº ∞</span>
-      </div>
-      <h1><span>The</span> <span>Impossible</span> <span>Elevator</span></h1>
-      <p class="lede">A tiny elevator. Every button opens the doors onto somewhere that cannot possibly be on the other side. Press them all. One of them is not supposed to be there.</p>
+      <h1>The Impossible Elevator</h1>
+      <p class="lede">Press a floor button and the doors open on a place that could not fit inside the building. After you visit three floors, a new button appears.</p>
       <div class="start-row">
-        <button id="start-btn" disabled>Loading</button>
-        <div class="load"><div id="load-bar"></div></div>
-        <div id="load-label">Preparing the building</div>
+        <button id="start-btn" class="btn primary" hidden>Enter the elevator</button>
+        <div id="load">
+          <div class="load-track" role="progressbar" aria-labelledby="load-label" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="load-bar"></div></div>
+          <p id="load-label" role="status">Loading</p>
+        </div>
       </div>
-      <dl class="controls">
-        <div class="desk"><dt>Look</dt><dd>Drag with the mouse</dd></div>
-        <div class="desk"><dt>Move</dt><dd><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> &nbsp;<kbd>Shift</kbd> to hurry</dd></div>
-        <div class="desk"><dt>Press</dt><dd>Click a button, or aim and press <kbd>E</kbd></dd></div>
-        <div class="tch"><dt>Look</dt><dd>Drag on the right</dd></div>
-        <div class="tch"><dt>Move</dt><dd>Drag on the left</dd></div>
-        <div class="tch"><dt>Press</dt><dd>Tap a button</dd></div>
-      </dl>
-      <p class="phones">Best with headphones. Sound is spatial.</p>
+      <ul class="basics">
+        <li class="desk"><b>Look</b> Drag the view, or use <kbd>←</kbd> <kbd>→</kbd></li>
+        <li class="desk"><b>Walk</b> <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd>, or click where you want to go</li>
+        <li class="desk"><b>Choose a floor</b> Click a button on the wall, or press <kbd>F</kbd></li>
+        <li class="tch"><b>Look</b> Drag on the right side of the screen</li>
+        <li class="tch"><b>Walk</b> Drag on the left side, or tap where you want to go</li>
+        <li class="tch"><b>Choose a floor</b> Tap a button on the wall, or Choose a floor</li>
+      </ul>
+      <label class="switch-row">
+        <span><b>Reduce motion and flicker</b><small>Some floors have flickering light, and one has a long camera move.</small></span>
+        <input type="checkbox" role="switch" data-setting="calm" />
+      </label>
     </div>
-  </section>
+  </main>
+
+  <main id="fail" hidden>
+    <div class="start-inner">
+      <h1 id="fail-title" tabindex="-1"></h1>
+      <p class="lede" id="fail-text"></p>
+      <button id="fail-btn" class="btn primary">Reload the page</button>
+      <details id="fail-more"><summary>Error details</summary><pre id="fail-detail"></pre></details>
+    </div>
+  </main>
 
   <div id="hud">
-    <div id="loc"><span class="num">L</span><span class="name">The Lobby</span></div>
-    <div id="cross"></div>
-    <div id="prompt"></div>
-    <div id="floorcard">
-      <div class="kicker">Floor</div>
-      <div class="num">07</div>
-      <div class="name">The Deep</div>
-      <div class="sub"></div>
-    </div>
-    <div id="caption"></div>
-    <div id="toast"></div>
-    <div id="hint">
-      <span class="desk">Drag to look &nbsp;·&nbsp; Click a floor button &nbsp;·&nbsp; WASD to walk out</span>
-      <span class="tch">Drag right to look &nbsp;·&nbsp; Tap a floor button &nbsp;·&nbsp; Drag left to walk</span>
+    <div id="loc">
+      <span class="num">L</span>
+      <span class="where"><span class="name">The Lobby</span><span class="count"></span></span>
     </div>
     <div id="tools">
-      <button id="btn-sound" title="Sound (M)" aria-label="Toggle sound">
-        <svg viewBox="0 0 24 24" width="18" height="18"><path class="on" d="M4 9v6h4l5 4V5L8 9H4zm12.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4zM14 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z" fill="currentColor"/><path class="off" d="M4 9v6h4l5 4V5L8 9H4zm12.6 3 2.7 2.7-1.4 1.4-2.7-2.7-2.7 2.7-1.4-1.4 2.7-2.7-2.7-2.7 1.4-1.4 2.7 2.7 2.7-2.7 1.4 1.4z" fill="currentColor"/></svg>
+      <button id="btn-sound" class="tool" aria-pressed="true" aria-label="Sound" title="Sound (M)">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor"/><path class="on" d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path class="off" d="m16.5 9.5 5 5m0-5-5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
       </button>
-      <button id="btn-full" title="Fullscreen" aria-label="Fullscreen">
-        <svg viewBox="0 0 24 24" width="18" height="18"><path d="M4 4h6v2H6v4H4V4zm10 0h6v6h-2V6h-4V4zM4 14h2v4h4v2H4v-6zm14 0h2v6h-6v-2h4v-4z" fill="currentColor"/></svg>
-      </button>
-      <button id="btn-help" title="Controls (H)" aria-label="Controls">?</button>
+      <button id="btn-menu" class="tool wide" title="Menu (H)" aria-haspopup="dialog">Menu</button>
+    </div>
+    <div id="cross" aria-hidden="true"></div>
+    <div id="prompt" aria-hidden="true"></div>
+    <div id="floorcard" aria-hidden="true">
+      <div class="num"></div>
+      <div class="name"></div>
+      <div class="sub"></div>
+    </div>
+    <div id="dock">
+      <div id="toast" role="status"></div>
+      <div id="caption" aria-live="polite"></div>
+      <div id="coach" role="status"></div>
+      <div id="dock-row">
+        <button id="btn-return" class="btn secondary" hidden>Return to the elevator <kbd class="desk">R</kbd></button>
+        <button id="btn-floors" class="btn primary" aria-haspopup="dialog">Choose a floor <kbd class="desk">F</kbd></button>
+        <button id="btn-skip" class="btn secondary" hidden>Skip to the lobby</button>
+      </div>
     </div>
     <div id="vbuttons">
-      <button id="vb-up" aria-label="Up">▲</button>
-      <button id="vb-down" aria-label="Down">▼</button>
+      <button id="vb-up"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 5 4.5 14h15z" fill="currentColor"/></svg><span>Up</span></button>
+      <button id="vb-down"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 19 4.5 10h15z" fill="currentColor"/></svg><span>Down</span></button>
     </div>
-    <div id="joy"><div class="knob"></div></div>
-    <section id="help">
-      <div class="help-inner">
-        <header><h2>Controls</h2><button id="help-close" aria-label="Close">✕</button></header>
-        <dl>
-          <div class="desk"><dt>Look around</dt><dd>Drag with the mouse</dd></div>
-          <div class="desk"><dt>Walk</dt><dd><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrows · <kbd>Shift</kbd> run</dd></div>
-          <div class="desk"><dt>Press a button</dt><dd>Click it, or aim with the dot and press <kbd>E</kbd></dd></div>
-          <div class="desk"><dt>Jump / swim up</dt><dd><kbd>Space</kbd></dd></div>
-          <div class="desk"><dt>Swim down</dt><dd><kbd>C</kbd> or <kbd>Q</kbd></dd></div>
-          <div class="desk"><dt>Mute</dt><dd><kbd>M</kbd></dd></div>
-          <div class="tch"><dt>Look around</dt><dd>Drag on the right half</dd></div>
-          <div class="tch"><dt>Walk</dt><dd>Drag on the left half</dd></div>
-          <div class="tch"><dt>Press a button</dt><dd>Tap it</dd></div>
-        </dl>
-        <p>Lost? Every floor has its own elevator door with a call button beside it.</p>
-      </div>
-    </section>
+    <div id="joy" aria-hidden="true"><div class="knob"></div></div>
   </div>
-  <div id="flash"></div>
+  <div id="flash" aria-hidden="true"></div>
+  <div id="curtain" aria-hidden="true"></div>
+
+  <dialog id="floors" aria-labelledby="floors-title">
+    <header>
+      <div><h2 id="floors-title">Floors</h2><p id="floors-progress"></p></div>
+      <button class="btn secondary close" data-close>Close</button>
+    </header>
+    <ol id="floor-list"></ol>
+  </dialog>
+
+  <dialog id="menu" aria-labelledby="menu-title">
+    <header>
+      <h2 id="menu-title">Menu</h2>
+      <button class="btn secondary close" data-close>Close</button>
+    </header>
+    <div class="menu-body">
+      <section>
+        <h3>Settings</h3>
+        <label class="switch-row"><span><b>Sound</b></span><input type="checkbox" role="switch" data-setting="sound" /></label>
+        <label class="switch-row"><span><b>Captions</b><small>Show what the elevator says.</small></span><input type="checkbox" role="switch" data-setting="captions" /></label>
+        <label class="switch-row"><span><b>Reduce motion and flicker</b><small>Steadies the camera and lights, and replaces the long camera move with a still view.</small></span><input type="checkbox" role="switch" data-setting="calm" /></label>
+        <label class="range-row"><span><b>Look speed</b></span><input type="range" min="0.4" max="2" step="0.1" data-setting="look" /></label>
+        <div class="menu-actions">
+          <button id="btn-full" class="btn secondary">Enter full screen</button>
+          <button id="btn-reset" class="btn secondary">Clear visited floors</button>
+        </div>
+      </section>
+      <section>
+        <h3>Controls</h3>
+        <dl>
+          <div class="desk"><dt>Look</dt><dd>Drag the view, or <kbd>←</kbd> <kbd>→</kbd> <kbd>Page Up</kbd> <kbd>Page Down</kbd></dd></div>
+          <div class="desk"><dt>Walk</dt><dd><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or <kbd>↑</kbd> <kbd>↓</kbd>, or click where you want to go</dd></div>
+          <div class="desk"><dt>Move faster</dt><dd>Hold <kbd>Shift</kbd></dd></div>
+          <div class="desk"><dt>Press a button</dt><dd>Click it, or center it and press <kbd>E</kbd></dd></div>
+          <div class="desk"><dt>Jump or swim up</dt><dd><kbd>Space</kbd></dd></div>
+          <div class="desk"><dt>Swim down</dt><dd><kbd>C</kbd> or <kbd>Q</kbd></dd></div>
+          <div class="desk"><dt>Choose a floor</dt><dd><kbd>F</kbd></dd></div>
+          <div class="desk"><dt>Return to the elevator</dt><dd><kbd>R</kbd></dd></div>
+          <div class="desk"><dt>Sound</dt><dd><kbd>M</kbd></dd></div>
+          <div class="desk"><dt>Menu</dt><dd><kbd>H</kbd></dd></div>
+          <div class="tch"><dt>Look</dt><dd>Drag on the right side of the screen</dd></div>
+          <div class="tch"><dt>Walk</dt><dd>Drag on the left side, or tap where you want to go</dd></div>
+          <div class="tch"><dt>Press a button</dt><dd>Tap it</dd></div>
+          <div class="tch"><dt>Swim or jump</dt><dd>Hold Up or Down</dd></div>
+        </dl>
+      </section>
+    </div>
+  </dialog>
+
   <script type="module" src="/src/main.js"></script>
 </body>
 </html>
