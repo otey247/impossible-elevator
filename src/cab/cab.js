@@ -573,7 +573,6 @@ function buildDisplay({ decay, mats }) {
         f = opts[Math.floor(Math.random() * opts.length)];
       }
       ctx.fillText(f, 36, 26);
-      // name (scrolls if long)
       if (state.name) {
         // the whole name at once, on as many lines as it needs
         ctx.textAlign = 'left';

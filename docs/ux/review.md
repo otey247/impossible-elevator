@@ -65,7 +65,7 @@ Every text change is in [copy-changes.md](copy-changes.md), with the reason for 
 | Check | Procedure | Result |
 | --- | --- | --- |
 | Interaction checks | `npm test`, 15 checks | All pass, no console errors |
-| Floor tour | `npm run test:tour` on L, -3 and 12 | No console errors |
+| Floor tour | `npm run test:tour` on L, 2, 7, 9, 12, 21, 44 and -3 | No console errors |
 | Playthrough | `npm run test:playthrough` | Rides, walking out and back, and the reveal pass. The end of floor 13 is covered by the interaction checks |
 | Copy records | `hcac.py report` and `verify` | Records match the before and after inventories |
 | Text contrast | Computed colors of visible text | 10.1:1 or higher |
