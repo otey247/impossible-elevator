@@ -57,7 +57,7 @@ export class Finale {
 
     // night, with the glow of that giant lamp low in the haze
     this.sky = skyDome({
-      radius: 5800, top: new THREE.Color(0.005, 0.008, 0.022), horizon: new THREE.Color(0.055, 0.058, 0.105), bottom: new THREE.Color(0.03, 0.03, 0.045), exponent: 0.42,
+      radius: 5800, top: new THREE.Color(0.005, 0.008, 0.022), horizon: new THREE.Color(0.036, 0.042, 0.088), bottom: new THREE.Color(0.03, 0.03, 0.045), exponent: 0.42,
       sunDir: SUN.clone().setY(0.03).normalize(), sunColor: new THREE.Color(0, 0, 0), haloColor: SUN_COLOR, haloPower: 16, haloStrength: 0.55,
     });
     this.root.add(this.sky);
@@ -184,7 +184,7 @@ export class Finale {
     // ---- haze that hangs over the floor: the low sun rakes through the girders ----
     this.haze = {
       far: 95, steps: 26, light: this.sun,
-      uniforms: { uTime: { value: 0 }, uLit: { value: 0 }, uSun: { value: SUN }, uSunC: { value: SUN_COLOR.clone().multiplyScalar(2.6) }, uHaze: { value: HAZE.clone().multiplyScalar(1.6) } },
+      uniforms: { uTime: { value: 0 }, uLit: { value: 0 }, uSun: { value: SUN }, uSunC: { value: SUN_COLOR.clone().multiplyScalar(2.6) }, uHaze: { value: HAZE.clone() } },
       glsl: /* glsl */`
         uniform float uTime, uLit; uniform vec3 uSun, uSunC, uHaze;
         vec4 volumeAt(vec3 p, vec3 dir) {

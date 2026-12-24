@@ -19,6 +19,8 @@ async function open({ floors = 'L,9', phone, init, context, ...opts } = {}) {
   return page;
 }
 const advance = (page, sec) => page.evaluate((s) => window.__advance(s, 1 / 15), sec);
+/** Advance, then read a message at once: it clears by real time, which a slow renderer can use up in one frame. */
+const advanceAndRead = (page, sec, sel) => page.evaluate(async ([s, q]) => { await window.__advance(s, 1 / 15); return document.querySelector(q).innerText; }, [sec, sel]);
 const text = (page, sel) => page.locator(sel).innerText();
 const world = (page) => page.evaluate(() => window.__app.player.world.name);
 const state = (page) => page.evaluate(() => window.__app.app.elevator.state);
@@ -201,10 +203,10 @@ const checks = {
     await p.evaluate(() => { window.__app.app.elevator.revealThirteen(); window.__app.app.elevator.press('13'); });
     await advance(p, 80);
     assert.equal(await state(p), 'finale');
-    await advance(p, 32);
+    const said = await advanceAndRead(p, 32, '#toast');
     assert.equal(await state(p), 'open');
     assert.equal(await text(p, '#loc .name'), 'The Lobby');
-    assert.match(await text(p, '#toast'), /^You found floor 13\./);
+    assert.match(said, /^You found floor 13\./);
     return p;
   },
 
@@ -216,9 +218,9 @@ const checks = {
     let max = 0;
     for (let i = 0; i < 12; i++) { await advance(p, 0.6); max = Math.max(max, await p.evaluate(() => window.__app.post.uniforms.uGlitch.value)); }
     assert.equal(max, 0);
-    await advance(p, 55);
+    const said = await advanceAndRead(p, 55, '#toast');
     assert.equal(await state(p), 'open', 'the calm version ends by itself');
-    assert.match(await text(p, '#toast'), /^You found floor 13\. 1 floor left to visit\.$/);
+    assert.match(said, /^You found floor 13\. 1 floor left to visit\.$/);
     return p;
   },
 

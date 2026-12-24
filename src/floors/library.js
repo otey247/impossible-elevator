@@ -231,7 +231,7 @@ export function create(ctx) {
   world.volume = {
     far: 42, steps: 28,
     uniforms: {
-      uTime: { value: 0 }, uShaft: { value: SHAFT_LIGHT.clone().multiplyScalar(3.2) }, uLampC: { value: lampC.clone().multiplyScalar(0.7) },
+      uTime: { value: 0 }, uShaft: { value: SHAFT_LIGHT.clone().multiplyScalar(1.5) }, uLampC: { value: lampC.clone().multiplyScalar(0.7) },
       uGlobes: { value: [...G0L, ...G1L] },
     },
     glsl: /* glsl */`

@@ -13,6 +13,8 @@ npm run preview
 
 In a second terminal, run `npm test`. If you changed a floor, also run `ONLY=<floor ids> npm run test:tour`. If you changed the elevator or floor 13, run `npm run test:playthrough`.
 
+If you changed how something looks, capture it with `node scripts/look.mjs shots/look <floor ids>`. If you moved a lamp or a wall in the lobby, the library or either elevator, bake its light again. Both are described in [Graphics and light](docs/graphics.md).
+
 Then copy the build to `build/impossible-elevator.html`, so the file in the repository matches the source.
 
 ## Interface and copy
