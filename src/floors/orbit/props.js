@@ -23,10 +23,10 @@ export function buildDebris(mats) {
     const jaw = new THREE.TorusGeometry(0.026, 0.011, 6, 14, Math.PI * 1.3); jaw.rotateZ(Math.PI * 0.85); jaw.translate(-0.15, 0, 0); parts.push(jaw);
     const g = mergeGeometries(parts.map(prep));
     const m = new THREE.Mesh(g, mats.alu);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.006, 5, 12), mats.yellow);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.006, 5, 12), mats.rail);
     ring.position.set(0.15, 0.04, 0);
     m.add(ring);
-    items.push({ obj: m, c: new THREE.Vector3(-1.6, 1.9, -6.2), r: new THREE.Vector3(0.7, 0.25, 0.5), w: 0.05, spin: new THREE.Vector3(0.21, 0.37, 0.13), ph: 0 });
+    items.push({ obj: m, c: new THREE.Vector3(-1.75, 1.22, -5.9), r: new THREE.Vector3(0.45, 0.16, 0.4), w: 0.05, spin: new THREE.Vector3(0.21, 0.37, 0.13), ph: 0 });
   }
   // 2: a bolt and washer pair
   {
@@ -45,7 +45,7 @@ export function buildDebris(mats) {
     const p = g.attributes.position;
     for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i); p.setZ(i, Math.sin(x * 23) * 0.012 + Math.cos(y * 31 + x * 13) * 0.012 + Math.sin(x * 61 + y * 47) * 0.005 + x * x * 0.9 - y * y * 0.4); }
     g.computeVertexNormals();
-    const mat = mats.gold.clone(); mat.side = THREE.DoubleSide;
+    const mat = mats.gold.clone(); mat.side = THREE.DoubleSide; mat.onBeforeCompile = mats.gold.onBeforeCompile; mat.customProgramCacheKey = mats.gold.customProgramCacheKey; // clones leave these behind
     const m = new THREE.Mesh(g, mat);
     items.push({ obj: m, c: new THREE.Vector3(3.2, 2.6, -9.0), r: new THREE.Vector3(1.2, 0.5, 0.8), w: 0.02, spin: new THREE.Vector3(0.05, 0.11, 0.07), ph: 1 });
   }
@@ -61,7 +61,7 @@ export function buildDebris(mats) {
 }
 
 /** Ice crystals / outgassing particles: GPU points that flash when they catch the sun. */
-export function buildSparkles(count = 700) {
+export function buildSparkles(count = 90) {
   const pos = new Float32Array(count * 3), prm = new Float32Array(count * 4);
   let s = 12345;
   const rnd = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
@@ -91,10 +91,10 @@ export function buildSparkles(count = 700) {
         vec3 wp = (modelMatrix * vec4(p, 1.0)).xyz;
         vec3 V = normalize(cameraPosition - wp);
         // forward scattering toward the sun + random facet glints as crystals tumble
-        float fwd = pow(max(dot(-V, uSun), 0.0), 6.0);
+        float fwd = pow(max(dot(-V, uSun), 0.0), 12.0);
         float glint = pow(max(sin(t * (0.6 + aPrm.y * 1.4) + aPrm.x * 60.0), 0.0), 24.0);
         float d = -mvPosition.z;
-        vI = (0.06 + fwd * 1.4 + glint * 2.5) * uI * smoothstep(0.6, 2.0, d) * (1.0 - smoothstep(22.0, 34.0, d));
+        vI = (fwd * 1.2 + glint * 0.5 * fwd) * uI * smoothstep(0.6, 2.0, d) * (1.0 - smoothstep(22.0, 34.0, d));
         gl_PointSize = clamp(uPR * (0.9 + aPrm.z) * 26.0 / d, 1.0, 9.0);
       }`,
     fragmentShader: /* glsl */`

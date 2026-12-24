@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { mulberry32, Simplex } from '../../core/noise.js';
-import { patchUnderwater, animatedDepthMaterial, SURFACE_Y } from './env.js';
+import { patchUnderwater, SURFACE_Y } from './env.js';
 import { CURRENT } from './seabed.js';
 import { groundHeight } from './layout.js';
 
@@ -32,7 +32,7 @@ function stipe(geos, rnd, S, H, ox, oz, phase) {
   }
   const curve = new THREE.CatmullRomCurve3(pts);
   const len = curve.getLength();
-  const tube = new THREE.TubeGeometry(curve, 28, 0.022, 3, false);
+  const tube = new THREE.TubeGeometry(curve, 28, 0.032, 3, false);
   {
     const p = tube.attributes.position;
     const aH = new Float32Array(p.count);
@@ -43,7 +43,7 @@ function stipe(geos, rnd, S, H, ox, oz, phase) {
     tube.setAttribute('aS', new THREE.BufferAttribute(new Float32Array(p.count), 1));
     geos.push(tube);
   }
-  const spacing = 0.5;
+  const spacing = 0.4;
   const nb = Math.floor(len / spacing);
   const tmpP = new THREE.Vector3();
   for (let b = 2; b < nb; b++) {
@@ -52,7 +52,7 @@ function stipe(geos, rnd, S, H, ox, oz, phase) {
     curve.getPointAt(u, tmpP);
     const side = b % 2 ? 1 : -1;
     const ang = rnd() * 0.9 + (side > 0 ? 0 : Math.PI) + u * 3.0 + phase;
-    const bl = (0.75 + rnd() * 0.55) * (1 - u * 0.25), bw = 0.1 + rnd() * 0.09;
+    const bl = (0.9 + rnd() * 0.75) * (1 - u * 0.2), bw = 0.075 + rnd() * 0.06;
     const SL = 4, SW = 1;
     const pos = [], idx = [], aB = [];
     for (let i = 0; i <= SL; i++) {
@@ -61,7 +61,7 @@ function stipe(geos, rnd, S, H, ox, oz, phase) {
       for (let j = 0; j <= SW; j++) {
         const sx = j / SW - 0.5;
         const ruffle = Math.sin(t * 19 + b + sx * 3.0) * 0.025;
-        pos.push(t * bl, -t * t * bl * 0.3 + ruffle, sx * 2 * w + Math.sin(t * 6 + b) * 0.02);
+        pos.push(t * bl, -t * t * bl * 0.62 + ruffle, sx * 2 * w + Math.sin(t * 6 + b) * 0.02);
         aB.push(t);
       }
     }
@@ -141,14 +141,17 @@ export function buildKelp(world, spots, { seed = 1 } = {}) {
   const rnd = mulberry32(seed);
   const variants = [kelpGeometry(seed * 3 + 1, 23.5), kelpGeometry(seed * 3 + 2, 19), kelpGeometry(seed * 3 + 3, 14.5), kelpGeometry(seed * 3 + 4, 22.5)];
   const uniforms = { uCurrent: { value: CURRENT } };
-  const mat = patchUnderwater(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.62, metalness: 0, side: THREE.DoubleSide }), {
+  const mat = patchUnderwater(new THREE.MeshStandardMaterial({ roughness: 0.5, metalness: 0, side: THREE.DoubleSide }), {
     vertexPars: KELP_PARS, vertexBegin: KELP_BEGIN, uniforms,
     fragPars: 'varying float vB; varying float vHk;',
-    fragColor: 'diffuseColor.rgb *= mix(vec3(0.26, 0.2, 0.07), vec3(0.5, 0.42, 0.14), vB) * (0.75 + 0.35 * vHk) * mix(vec3(1.0), vec3(0.78, 0.66, 0.42), step(vB, 0.0001));',
-    fragEmissive: 'totalEmissiveRadiance += vec3(0.55, 0.5, 0.16) * (0.15 + 0.85 * vB) * 0.55 * pow(max(dot(normalize(vDeepWP - cameraPosition), uSunDir), 0.0), 2.5) * (0.4 + 0.6 * vHk);',
+    fragColor: /* glsl */`{
+      float leaf = step(0.0001, vB), n = texture2D(uLight, vDeepWP.xy * 0.45 + vDeepWP.z * 0.3).b;
+      vec3 c = mix(vec3(0.16, 0.11, 0.03), mix(vec3(0.30, 0.22, 0.04), vec3(0.46, 0.40, 0.09), clamp(vB * 0.7 + (n - 0.4), 0.0, 1.0)), leaf);
+      diffuseColor.rgb = c * (0.7 + 0.5 * n);
+      deepTrans = 0.95 * leaf; deepAO = mix(0.35, 1.0, clamp(vHk + 0.25, 0.0, 1.0)) * (0.55 + 0.45 * vB);
+    }`,
     causticScale: 0.8,
   });
-  const depth = animatedDepthMaterial({ vertexPars: KELP_PARS, vertexBegin: KELP_BEGIN, uniforms });
   const buckets = variants.map(() => []);
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
   for (const [x, z, sc = 1] of spots) {
@@ -168,9 +171,8 @@ export function buildKelp(world, spots, { seed = 1 } = {}) {
     if (!list.length) return;
     const im = new THREE.InstancedMesh(variants[i], mat, list.length);
     list.forEach((mm, j) => im.setMatrixAt(j, mm));
-    im.castShadow = true; im.receiveShadow = true;
-    im.customDepthMaterial = depth;
-    im.frustumCulled = false;
+    im.receiveShadow = true;
+    im.computeBoundingSphere(); im.boundingSphere.radius += 3;
     world.add(im);
     meshes.push(im);
   });

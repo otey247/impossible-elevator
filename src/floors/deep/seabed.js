@@ -1,281 +1,191 @@
 import * as THREE from 'three';
-import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { Simplex, mulberry32, GLSL_NOISE } from '../../core/noise.js';
-import { canvas, toTexture, heightToNormal } from '../../cab/textures.js';
-import { patchUnderwater, animatedDepthMaterial } from './env.js';
-import { groundHeight, terrainHeight, keepClear, DOORWAY, TEMPLE } from './layout.js';
-import { stoneMaterial } from './ruins.js';
-const ni = (g) => (g.index ? g.toNonIndexed() : g);
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mulberry32 } from '../../core/noise.js';
+import { patchUnderwater } from './env.js';
+import { groundHeight, terrainHeight, reefness, keepClear, channelX } from './layout.js';
 
 const TAU = Math.PI * 2;
+export const CURRENT = new THREE.Vector3(0.85, 0, 0.52).normalize();
 
-/* ---------------- sand textures ---------------- */
-function sandTextures(size = 512) {
-  const S = new Simplex(31);
-  const rnd = mulberry32(77);
-  const h = new Float32Array(size * size);
-  const c = canvas(size, size);
-  const ctx = c.getContext('2d');
-  const img = ctx.createImageData(size, size);
-  const d = img.data;
-  const NR = 17; // ripples per tile
-  // every periodic term is separable (sin(a+b) = sin a cos b + cos a sin b): tables instead of per-pixel trig
-  const T = (f) => { const a = new Float32Array(size); for (let i = 0; i < size; i++) a[i] = f(i / size); return a; };
-  const su = T((u) => 0.25 * Math.sin(TAU * u));
-  const C1 = T((u) => Math.cos(TAU * su[Math.round(u * size) % size])), S1 = T((u) => Math.sin(TAU * su[Math.round(u * size) % size]));
-  const s2v = T((v) => Math.sin(TAU * 2 * v)), c2v = T((v) => Math.cos(TAU * 2 * v));
-  const s3v = T((v) => Math.sin(TAU * 3 * v)), c3v = T((v) => Math.cos(TAU * 3 * v));
-  const su1 = T((u) => Math.sin(TAU * u)), cu1 = T((u) => Math.cos(TAU * u));
-  const su2 = T((u) => Math.sin(TAU * 2 * u)), cu2 = T((u) => Math.cos(TAU * 2 * u));
-  const s5v = T((v) => Math.sin(TAU * 5 * v)), c5v = T((v) => Math.cos(TAU * 5 * v));
-  const su7 = T((u) => Math.sin(TAU * 7 * u)), cu7 = T((u) => Math.cos(TAU * 7 * u));
-  const s4v = T((v) => Math.sin(TAU * 4 * v)), c4v = T((v) => Math.cos(TAU * 4 * v));
-  const s1v = T((v) => Math.sin(TAU * v)), c1v = T((v) => Math.cos(TAU * v));
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const u = x / size;
-      const warp = 0.55 * (s2v[y] * C1[x] + c2v[y] * S1[x]) + 0.3 * (s3v[y] * cu1[x] + c3v[y] * su1[x]) + 0.18 * (su2[x] * c5v[y] - cu2[x] * s5v[y]) + 0.08 * (su7[x] * c4v[y] + cu7[x] * s4v[y]);
-      const ph = u * NR + warp;
-      const fr = ph - Math.floor(ph);
-      let f = fr < 0.68 ? fr / 0.68 : (1 - fr) / 0.32;
-      f = f * f * (3 - 2 * f);
-      // ripple amplitude varies slowly (periodic)
-      const amp = 0.75 + 0.25 * (su2[x] * c1v[y] + cu2[x] * s1v[y]) * s2v[y];
-      const grain = rnd();
-      const hh = f * amp + grain * 0.06;
-      h[y * size + x] = hh;
-      // albedo: pale sand, detritus in troughs, specks
-      const trough = Math.pow(1 - f, 2.2);
-      let r = 182, g = 168, b = 134;
-      const n = (rnd() - 0.5) * 22;
-      r += n; g += n * 0.95; b += n * 0.85;
-      r -= trough * 34; g -= trough * 28; b -= trough * 30;
-      if (grain > 0.985) { r += 40; g += 40; b += 38; } // shell fragments
-      else if (grain < 0.02) { r -= 60; g -= 58; b -= 50; } // dark grains
-      const i = (y * size + x) * 4;
-      d[i] = r; d[i + 1] = g; d[i + 2] = b; d[i + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  const map = toTexture(c, { aniso: 8 });
-  const normalMap = heightToNormal(h, size, size, 5.5);
-  normalMap.anisotropy = 8;
-  return { map, normalMap };
+/**
+ * Baked tiles laid on world space from three sides (each holds a normal in RG). `reefTile` is the
+ * carpet of small colonies, `stoneTile` worn limestone. Only the sides that matter are read.
+ */
+export const TILE_GLSL = /* glsl */`
+uniform sampler2D uReef, uReefN, uStone;
+vec3 tileBend(vec2 rg, vec3 t, vec3 b) { vec2 q = rg * 2.0 - 1.0; return (t * q.x + b * q.y) / max(sqrt(max(1.0 - dot(q, q), 0.0)), 0.3); }
+vec3 sideWeights(vec3 n, float k) { vec3 w = pow(abs(n), vec3(k)); w /= w.x + w.y + w.z; w = max(w - 0.12, 0.0); return w / (w.x + w.y + w.z); }
+void reefTile(vec3 p, vec3 n, out vec3 col, out vec3 bend, out float open) {
+  vec3 w = sideWeights(n, 3.0), s = p / 2.4, dx = dFdx(s), dy = dFdy(s), c;
+  col = vec3(0.0); bend = vec3(0.0); open = 0.0;
+  if (w.y > 0.0) { vec2 u = vec2(s.x, -s.z), a = vec2(dx.x, -dx.z), b = vec2(dy.x, -dy.z); col += textureGrad(uReef, u, a, b).rgb * w.y; c = textureGrad(uReefN, u, a, b).rgb; bend += tileBend(c.rg, vec3(1, 0, 0), vec3(0, 0, -1)) * w.y; open += c.b * w.y; }
+  if (w.x > 0.0) { col += textureGrad(uReef, s.zy, dx.zy, dy.zy).rgb * w.x; c = textureGrad(uReefN, s.zy, dx.zy, dy.zy).rgb; bend += tileBend(c.rg, vec3(0, 0, 1), vec3(0, 1, 0)) * w.x; open += c.b * w.x; }
+  if (w.z > 0.0) { vec2 o = vec2(0.37, 0.61); col += textureGrad(uReef, s.xy + o, dx.xy, dy.xy).rgb * w.z; c = textureGrad(uReefN, s.xy + o, dx.xy, dy.xy).rgb; bend += tileBend(c.rg, vec3(1, 0, 0), vec3(0, 1, 0)) * w.z; open += c.b * w.z; }
+}
+void stoneTile(vec3 p, vec3 n, out vec3 bend, out float shade) {
+  vec3 w = sideWeights(n, 4.0), s = p / 2.0, dx = dFdx(s), dy = dFdy(s), c;
+  bend = vec3(0.0); shade = 0.0;
+  if (w.y > 0.0) { c = textureGrad(uStone, vec2(s.x, -s.z), vec2(dx.x, -dx.z), vec2(dy.x, -dy.z)).rgb; bend += tileBend(c.rg, vec3(1, 0, 0), vec3(0, 0, -1)) * w.y; shade += c.b * w.y; }
+  if (w.x > 0.0) { c = textureGrad(uStone, s.zy, dx.zy, dy.zy).rgb; bend += tileBend(c.rg, vec3(0, 0, 1), vec3(0, 1, 0)) * w.x; shade += c.b * w.x; }
+  if (w.z > 0.0) { c = textureGrad(uStone, s.xy, dx.xy, dy.xy).rgb; bend += tileBend(c.rg, vec3(1, 0, 0), vec3(0, 1, 0)) * w.z; shade += c.b * w.z; }
+}
+vec3 deepNW; // shading normal in world space, for hooks that bend it there
+`;
+export const WORLD_NORMAL = 'normal = normalize((viewMatrix * vec4(deepNW, 0.0)).xyz);';
+
+/* ---------------- the sea floor ---------------- */
+
+/** Grid lines: evenly fine around the visitor, then stretching away. */
+function lines(from, fineFrom, fineTo, to, step, grow = 1.18) {
+  const a = [];
+  for (let x = fineFrom; x <= fineTo + 1e-6; x += step) a.push(x);
+  for (let x = fineTo, s = step; x < to;) { s *= grow; x = Math.min(to, x + s); a.push(x); }
+  for (let x = fineFrom, s = step; x > from;) { s *= grow; x = Math.max(from, x - s); a.unshift(x); }
+  return a;
 }
 
-/* ---------------- the seabed mesh ---------------- */
-export function buildSeabed(world) {
-  const SIZE = 320, SEG = 136;
-  const geo = new THREE.PlaneGeometry(2, 2, SEG, SEG);
-  geo.rotateX(-Math.PI / 2);
-  const pos = geo.attributes.position, uv = geo.attributes.uv;
-  const remap = (s) => Math.sign(s) * Math.pow(Math.abs(s), 1.55) * SIZE / 2;
-  for (let i = 0; i < pos.count; i++) {
-    const x = remap(pos.getX(i)), z = remap(pos.getZ(i)) - 10;
-    pos.setXYZ(i, x, terrainHeight(x, z), z);
-    uv.setXY(i, x / 3.2, z / 3.2);
+export function buildSeabed(world, { tex, quality }) {
+  const step = quality === 'high' ? 0.36 : 0.6;
+  const xs = lines(-170, -19, 19, 170, step), zs = [...lines(-190, -52, -28, -28, step * 2.2), ...lines(-27.5, -27, 9, 110, step)]; // the broken edge needs shape too
+  const W = xs.length, H = zs.length, pos = new Float32Array(W * H * 3), reef = new Float32Array(W * H * 2), idx = new Uint32Array((W - 1) * (H - 1) * 6);
+  for (let j = 0, k = 0; j < H; j++) for (let i = 0; i < W; i++, k++) {
+    pos[k * 3] = xs[i]; pos[k * 3 + 1] = terrainHeight(xs[i], zs[j]); pos[k * 3 + 2] = zs[j];
+    reef[k * 2] = reefness(xs[i], zs[j]);
   }
-  geo.computeVertexNormals();
-  const { map, normalMap } = sandTextures();
-  // large-scale tint (darker organic patches, paler bars, darker basin walls), evaluated per vertex on the GPU
-  const mat = patchUnderwater(new THREE.MeshStandardMaterial({ map, normalMap, normalScale: new THREE.Vector2(0.75, 0.75), roughness: 0.95, metalness: 0 }), {
-    vertexPars: GLSL_NOISE + 'varying vec3 vSeaTint;',
-    vertexEnd: `{
-      vec2 q = vDeepWP.xz;
-      float n1 = (snoise(vec3(q * 0.05, 0.0)) + 0.5 * snoise(vec3(q * 0.1, 3.0)) + 0.25 * snoise(vec3(q * 0.2, 6.0))) / 1.75;
-      float n2 = snoise(vec3(q * 0.18, 9.0));
-      float k = 0.92 + n1 * 0.12 + n2 * 0.04;
-      k *= 1.0 - min(0.35, max(0.0, length(q) - 50.0) * 0.006);
-      vSeaTint = vec3(k * (1.0 - max(0.0, -n1) * 0.12), k, k * (1.0 - max(0.0, -n1) * 0.05));
-    }`,
-    fragPars: 'varying vec3 vSeaTint;',
-    fragColor: 'diffuseColor.rgb *= vSeaTint;',
+  // normals from the height field; hollows and the feet of mounds see less open water
+  const nor = new Float32Array(W * H * 3);
+  for (let j = 0, k = 0; j < H; j++) for (let i = 0; i < W; i++, k++) {
+    const l = i > 0 ? k - 1 : k, r = i < W - 1 ? k + 1 : k, u = j > 0 ? k - W : k, d = j < H - 1 ? k + W : k, y = pos[k * 3 + 1];
+    const nx = (pos[l * 3 + 1] - pos[r * 3 + 1]) / (pos[r * 3] - pos[l * 3]), nz = (pos[u * 3 + 1] - pos[d * 3 + 1]) / (pos[d * 3 + 2] - pos[u * 3 + 2]), n = 1 / Math.sqrt(nx * nx + 1 + nz * nz);
+    nor[k * 3] = nx * n; nor[k * 3 + 1] = n; nor[k * 3 + 2] = nz * n;
+    let rise = 0;
+    for (let e = 2; e < 7; e += 3) {
+      const span = xs[Math.min(W - 1, i + e)] - xs[i] || 1;
+      rise += (Math.max(0, pos[(i + e < W ? k + e : k) * 3 + 1] - y) + Math.max(0, pos[(i - e >= 0 ? k - e : k) * 3 + 1] - y) + Math.max(0, pos[(j + e < H ? k + e * W : k) * 3 + 1] - y) + Math.max(0, pos[(j - e >= 0 ? k - e * W : k) * 3 + 1] - y)) / span;
+    }
+    reef[k * 2 + 1] = 1 - Math.min(0.6, rise * 0.13);
+  }
+  let q = 0;
+  for (let j = 0; j < H - 1; j++) for (let i = 0; i < W - 1; i++) { const a = j * W + i, c = a + W; idx[q++] = a; idx[q++] = c; idx[q++] = a + 1; idx[q++] = a + 1; idx[q++] = c; idx[q++] = c + 1; }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('aReef', new THREE.BufferAttribute(reef, 2));
+  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  const mat = patchUnderwater(new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0 }), {
+    vertexPars: 'attribute vec2 aReef; varying vec2 vReef;', vertexEnd: 'vReef = aReef;',
+    fragPars: `varying vec2 vReef; uniform sampler2D uSand, uDetail; ${TILE_GLSL}`,
+    uniforms: { uSand: { value: tex.sand }, uDetail: { value: tex.detail }, uReef: { value: tex.reef }, uReefN: { value: tex.reefN }, uStone: { value: tex.stone } },
+    fragColor: /* glsl */`
+      {
+        vec3 p = vDeepWP, n = normalize(vDeepWN);
+        float far = length(p - cameraPosition);
+        float wide = texture2D(uLight, p.xz * 0.017 + 0.31).b, fine = texture2D(uLight, p.xz * 0.071).b;
+        // pale coral sand: greyer, with litter, where the reef sheds on it
+        vec3 s = texture2D(uSand, vec2(p.x, -p.z) / 3.6).rgb;
+        float litter = smoothstep(0.02, 0.5, vReef.x + (fine - 0.5) * 0.5);
+        vec3 sand = mix(vec3(0.70, 0.585, 0.40), vec3(0.50, 0.41, 0.285), smoothstep(0.35, 0.7, wide)) * (0.32 + 1.05 * s.b);
+        sand = mix(sand, sand * vec3(0.72, 0.68, 0.66), litter);
+        vec3 bend = tileBend(s.rg, vec3(1, 0, 0), vec3(0, 0, -1)) * mix(1.0, 0.45, litter) * smoothstep(0.7, 0.95, n.y);
+        float open = 0.62 + 0.5 * s.b;
+        if (vReef.x > 0.02) {
+          vec3 rc, rb; float ro;
+          reefTile(p + vec3(0.0, wide * 0.7, 0.0), n, rc, rb, ro);
+          // the carpet drifts from ochre to mauve to olive across the shelf, with sand caught in its hollows
+          rc = max(mix(vec3(dot(rc, vec3(0.3, 0.6, 0.1))), rc, 1.35), 0.0) * mix(vec3(1.5, 1.12, 0.92), vec3(1.15, 1.12, 1.4), smoothstep(0.35, 0.68, wide)) * (0.75 + 0.6 * fine);
+          // polyps, up close
+          vec3 dt = texture2D(uDetail, vec2(p.x + p.y * 0.7, -p.z + p.y * 0.7) * 2.1).rgb;
+          rc *= mix(1.0, (0.45 + 1.25 * dt.r) * (0.8 + 0.4 * dt.b), 1.0 - smoothstep(5.0, 14.0, far));
+          float k = smoothstep(0.45, 0.56, vReef.x + (ro - 0.55) * 0.55 + (fine - 0.5) * 0.4);
+          k *= 1.0 - 0.8 * smoothstep(0.62, 0.72, fine) * smoothstep(0.8, 0.95, n.y) * step(vReef.x, 0.995);
+          sand = mix(sand, rc, k); bend = mix(bend, rb * 0.9, k); open = mix(open * (1.0 - 0.35 * vReef.x), ro, k);
+        }
+        diffuseColor.rgb = sand;
+        deepNW = normalize(n + bend);
+        deepAO = vReef.y * open;
+      }`,
+    fragNormal: WORLD_NORMAL,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
+  mesh.castShadow = false; // the mounds are gentle: contact shading grounds them, and corals shade each other
   mesh.name = 'seabed';
   world.add(mesh);
-  return { mesh, map, normalMap };
+  return mesh;
 }
 
-/* ---------------- rocks ---------------- */
-function rockGeometry(seed, detail = 3) {
-  const S = new Simplex(seed);
-  let g = new THREE.IcosahedronGeometry(1, detail);
-  g.deleteAttribute('uv'); g.deleteAttribute('normal');
-  g = mergeVertices(g);
-  const p = g.attributes.position;
-  const col = new Float32Array(p.count * 3);
-  const rr = new Float32Array(p.count);
-  const v = new THREE.Vector3();
-  const stretch = new THREE.Vector3(1 + S.noise2(1, 2) * 0.35, 0.62 + S.noise2(3, 4) * 0.2, 1 + S.noise2(5, 6) * 0.35);
-  for (let i = 0; i < p.count; i++) {
-    v.fromBufferAttribute(p, i);
-    const wx = v.x + S.noise3(v.x * 0.8, v.y * 0.8, v.z * 0.8) * 0.4;
-    const n = S.fbm3(wx * 1.2, v.y * 1.2, v.z * 1.2, 4);
-    const ridge = 1 - Math.abs(S.noise3(wx * 2.1 + 7, v.y * 2.1, v.z * 2.1));
-    let r = 1 + n * 0.42 + ridge * ridge * 0.16 + S.noise3(v.x * 7, v.y * 7, v.z * 7) * 0.03;
-    v.multiplyScalar(r).multiply(stretch);
-    // ledges / strata
-    const ty = Math.round(v.y * 5) / 5;
-    v.y += (ty - v.y) * 0.35;
-    if (v.y < -0.2) v.y = -0.2 + (v.y + 0.2) * 0.3;
-    p.setXYZ(i, v.x, v.y, v.z);
-    rr[i] = r;
-  }
-  g.computeVertexNormals();
-  for (let i = 0; i < p.count; i++) {
-    const cav = Math.min(1, Math.max(0, (rr[i] - 0.7) / 0.7));
-    const ao = 0.5 + cav * 0.5;
-    col[i * 3] = ao; col[i * 3 + 1] = ao; col[i * 3 + 2] = ao;
-  }
-  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  return g;
-}
-
-export function rockMaterial() {
-  return stoneMaterial({ tone: [0.46, 0.43, 0.38] });
-}
-
-/**
- * Scatter rocks. `spots` are [x, z, scale, sink?]. Returns instanced meshes + colliders.
- */
-export function buildRocks(world, spots, seedBase = 1) {
-  const variants = [rockGeometry(seedBase * 11 + 1), rockGeometry(seedBase * 11 + 2), rockGeometry(seedBase * 11 + 3)];
-  const mat = rockMaterial();
-  const buckets = variants.map(() => []);
-  const rnd = mulberry32(seedBase * 97);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), s = new THREE.Vector3(), p = new THREE.Vector3();
-  for (const [x, z, sc, sink = 0.25] of spots) {
-    const vi = Math.floor(rnd() * variants.length);
-    e.set((rnd() - 0.5) * 0.3, rnd() * TAU, (rnd() - 0.5) * 0.3);
-    q.setFromEuler(e);
-    const sy = sc * (0.6 + rnd() * 0.5);
-    s.set(sc * (0.9 + rnd() * 0.3), sy, sc * (0.9 + rnd() * 0.3));
-    p.set(x, groundHeight(x, z) - sink * sy, z);
-    m.compose(p, q, s);
-    buckets[vi].push(m.clone());
-    if (sc > 0.5) world.addCircle(x, z, sc * 0.95, { yMax: p.y + sy * 1.0 });
-  }
-  const meshes = [];
-  buckets.forEach((list, i) => {
-    if (!list.length) return;
-    const im = new THREE.InstancedMesh(variants[i], mat, list.length);
-    list.forEach((mm, j) => im.setMatrixAt(j, mm));
-    im.castShadow = true; im.receiveShadow = true;
-    im.computeBoundingSphere();
-    world.add(im);
-    meshes.push(im);
-  });
-  return meshes;
-}
-
-/* ---------------- pebbles & shells near the gate ---------------- */
-export function buildPebbles(world, count = 420, seed = 5) {
-  const rnd = mulberry32(seed);
-  let g = new THREE.IcosahedronGeometry(1, 1);
-  g = ni(g);
-  const mat = patchUnderwater(new THREE.MeshStandardMaterial({ roughness: 0.8, metalness: 0 }));
-  const im = new THREE.InstancedMesh(g, mat, count);
+/* ---------------- broken coral and shells swept into the channel ---------------- */
+export function buildRubble(world, { geo, quality }) {
+  const rnd = mulberry32(5), count = quality === 'high' ? 420 : 200;
+  // twigs of staghorn: a crooked stem with one or two stumps
+  const stick = (r0, r1, l, bend, m) => { const g = new THREE.CylinderGeometry(r1, r0, l, 5, 2); g.deleteAttribute('uv'); const p = g.attributes.position; for (let i = 0; i < p.count; i++) { const t = p.getY(i) / l + 0.5; p.setX(i, p.getX(i) + Math.sin(t * 2.6) * bend); } return g.applyMatrix4(m); };
+  const twig = mergeGeometries([stick(0.75, 0.32, 6, 0.9, new THREE.Matrix4()), stick(0.5, 0.2, 2.6, 0.3, new THREE.Matrix4().makeRotationZ(-0.9).setPosition(1.5, 0.6, 0)), stick(0.45, 0.2, 2, 0.2, new THREE.Matrix4().makeRotationZ(0.8).setPosition(-0.3, 1.6, 0.3))]); twig.computeVertexNormals();
+  const stone = new THREE.IcosahedronGeometry(1.3, 1); stone.deleteAttribute('uv');
+  const mat = patchUnderwater(new THREE.MeshStandardMaterial({ roughness: 0.85, metalness: 0 }));
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), s = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color();
-  let n = 0;
-  while (n < count) {
-    const a = rnd() * TAU, r = 1.5 + Math.pow(rnd(), 1.4) * 22;
-    const x = Math.cos(a) * r, z = Math.sin(a) * r - 6;
-    if (keepClear(x, z, -0.6) && !(Math.abs(x) < 1.6 && z > -2.5 && z < 0.5)) continue;
-    const sc = 0.012 + Math.pow(rnd(), 4) * 0.07;
-    e.set(rnd() * TAU, rnd() * TAU, rnd() * TAU); q.setFromEuler(e);
-    s.set(sc * (1 + rnd()), sc * (0.45 + rnd() * 0.4), sc * (1 + rnd() * 0.6));
-    p.set(x, groundHeight(x, z) - s.y * 0.25, z);
-    m.compose(p, q, s);
-    im.setMatrixAt(n, m);
-    const t = rnd();
-    if (t < 0.25) c.setRGB(0.62, 0.58, 0.5); else if (t < 0.6) c.setRGB(0.22, 0.21, 0.2); else if (t < 0.72) c.setRGB(0.55, 0.36, 0.32); else c.setRGB(0.4, 0.38, 0.34);
-    im.setColorAt(n, c);
-    n++;
+  for (const [g, n, flat] of [[twig, count * 0.55, 0], [stone, count * 0.45, 1]]) {
+    const im = new THREE.InstancedMesh(g, mat, n | 0);
+    for (let i = 0; i < im.count;) {
+      const z = 2 - rnd() * 27, side = rnd() < 0.5 ? -1 : 1, x = channelX(z) + side * (0.25 + Math.abs(rnd() + rnd() - 0.6) * 1.9);
+      if (terrainHeight(x, z) > 0.9 || Math.hypot(x, z) < 0.7) continue;
+      const sc = 0.008 + Math.pow(rnd(), 3) * 0.022;
+      e.set(flat ? rnd() * 0.6 : Math.PI / 2 + (rnd() - 0.5) * 0.3, rnd() * TAU, flat ? rnd() * 0.6 : 0, 'YXZ'); q.setFromEuler(e);
+      s.set(sc * (1 + rnd() * 0.6), sc * (flat ? 0.55 : 0.8 + rnd() * 0.9), sc);
+      im.setMatrixAt(i, m.compose(p.set(x, groundHeight(x, z) + sc * 0.2, z), q, s));
+      const t = rnd(); im.setColorAt(i++, t < 0.7 ? c.setRGB(0.72, 0.64, 0.52) : t < 0.9 ? c.setRGB(0.6, 0.36, 0.34) : c.setRGB(0.36, 0.31, 0.25));
+    }
+    im.receiveShadow = true; im.computeBoundingSphere();
+    world.add(im);
   }
-  im.receiveShadow = true;
-  im.computeBoundingSphere();
-  world.add(im);
-  return im;
 }
 
-/* ---------------- seagrass meadows ---------------- */
-const SWAY_PARS = /* glsl */`
-  uniform vec3 uCurrent;
-`;
-// sway in world space: displacement grows with height^2
-const SWAY_BEGIN = /* glsl */`
+/* ---------------- seagrass ---------------- */
+const GRASS_BEGIN = /* glsl */`
   {
-    float hh = clamp(position.y / 0.9, 0.0, 1.5);
-    #ifdef USE_INSTANCING
-      vec3 ip = instanceMatrix[3].xyz;
-      mat3 im3 = mat3(instanceMatrix);
-      vec3 dirL = normalize(transpose(im3) * uCurrent);
-      vec3 sideL = normalize(transpose(im3) * vec3(-uCurrent.z, 0.0, uCurrent.x));
-    #else
-      vec3 ip = vec3(0.0); vec3 dirL = uCurrent; vec3 sideL = vec3(-uCurrent.z, 0.0, uCurrent.x);
-    #endif
-    float ph = uTime * 1.25 - dot(ip.xz, uCurrent.xz) * 0.55 + ip.x * 0.13;
-    float sway = (0.55 + 0.45 * sin(ph)) * 0.75 + 0.12 * sin(uTime * 3.1 + ip.z * 3.0);
-    transformed += dirL * sway * hh * hh * 0.35 + sideL * sin(uTime * 2.3 + ip.x * 5.0) * hh * hh * 0.06;
-    transformed.y -= sway * hh * hh * 0.08;
+    vec3 ip = instanceMatrix[3].xyz; mat3 im3 = mat3(instanceMatrix);
+    float hh = position.y * position.y, tall = length(im3[1]);
+    // long slow gusts roll through the meadow; tips lag and flutter
+    float gust = 0.55 + 0.45 * sin(uTime * 0.9 - dot(ip.xz, uCurrent.xz) * 0.7 - position.y * 0.9);
+    vec3 push = uCurrent * (0.16 + 0.42 * gust) + vec3(-uCurrent.z, 0.0, uCurrent.x) * sin(uTime * 1.7 + ip.x * 4.0 + ip.z * 3.0 - position.y * 2.0) * 0.07;
+    push.y = -0.5 * dot(push.xz, push.xz);
+    transformed += inverse(im3) * (push * hh * tall);
+    vBlade = vec2(position.y, fract(ip.x * 7.3 + ip.z * 3.1));
   }
 `;
-export const CURRENT = new THREE.Vector3(0.85, 0, 0.52).normalize();
-
-export function buildSeagrass(world, { patches, seed = 3, perPatch = 420 } = {}) {
-  const rnd = mulberry32(seed);
-  // a single blade: 4 segments, tapering, slightly curved
-  const segs = 4;
-  const bp = [], bi = [], bn = [];
+export function buildSeagrass(world, patches, { quality }) {
+  const rnd = mulberry32(3), segs = quality === 'high' ? 6 : 4, dens = quality === 'high' ? 1 : 0.4;
+  const pos = [], nor = [], idx = [];
   for (let i = 0; i <= segs; i++) {
-    const t = i / segs, w = 0.02 * (1 - t * 0.55);
-    const bend = t * t * 0.08;
-    bp.push(-w, t * 0.9, bend, w, t * 0.9, bend);
-    bn.push(0, 0, 1, 0, 0, 1);
-    if (i < segs) { const a = i * 2; bi.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    const t = i / segs, w = 0.0085 * (t < 0.8 ? 1 : 1 - ((t - 0.8) / 0.2) ** 2 * 0.85), bend = t * t * 0.16, roll = Math.sin(t * 3) * 0.5;
+    for (const s of [-1, 1]) { pos.push(s * w * Math.cos(roll), t, bend + s * w * Math.sin(roll)); nor.push(-Math.sin(roll) * 0.6 + s * 0.35, 0.35, Math.cos(roll)); }
+    if (i < segs) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
   }
   const blade = new THREE.BufferGeometry();
-  blade.setAttribute('position', new THREE.Float32BufferAttribute(bp, 3));
-  blade.setAttribute('normal', new THREE.Float32BufferAttribute(bn, 3));
-  blade.setIndex(bi);
-  const mats = [];
-  for (const [cx, cz, rad, dens = 1] of patches) {
-    const n = Math.floor(perPatch * dens * (rad / 3) ** 1.2);
-    for (let k = 0; k < n; k++) {
-      const a = rnd() * TAU, r = rad * Math.sqrt(rnd());
-      const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
-      if (keepClear(x, z, 0.1)) continue;
-      const edge = 1 - r / rad;
-      const h = (0.35 + rnd() * 0.75) * (0.55 + edge * 0.6);
-      const m = new THREE.Matrix4().compose(
-        new THREE.Vector3(x, groundHeight(x, z) - 0.02, z),
-        new THREE.Quaternion().setFromEuler(new THREE.Euler((rnd() - 0.5) * 0.25, rnd() * TAU, (rnd() - 0.5) * 0.25)),
-        new THREE.Vector3(1 + rnd() * 0.8, h, 1),
-      );
-      mats.push(m);
-    }
+  blade.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  blade.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  blade.setIndex(idx);
+  const mats = [], q = new THREE.Quaternion(), e = new THREE.Euler();
+  for (const [cx, cz, rad, n] of patches) for (let k = 0; k < n * dens; k++) {
+    const a = rnd() * TAU, r = rad * Math.pow(rnd(), 0.62), x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+    if (keepClear(x, z, -0.25) || reefness(x, z) > 0.45) continue;
+    const h = (0.3 + rnd() * 0.5) * (1.15 - 0.6 * (r / rad) ** 2);
+    mats.push(new THREE.Matrix4().compose(new THREE.Vector3(x, groundHeight(x, z) - 0.02, z), q.setFromEuler(e.set((rnd() - 0.5) * 0.35, rnd() * TAU, (rnd() - 0.5) * 0.35)), new THREE.Vector3(0.8 + rnd() * 0.9, h, h)));
   }
-  const mat = patchUnderwater(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.7, metalness: 0, side: THREE.DoubleSide }), {
-    vertexPars: SWAY_PARS + 'varying float vH;',
-    vertexBegin: SWAY_BEGIN + 'vH = position.y / 0.9;',
-    fragPars: 'varying float vH;',
-    fragColor: "diffuseColor.rgb *= mix(vec3(0.16, 0.22, 0.07), vec3(0.5, 0.56, 0.22), vH) * mix(vec3(1.0), vec3(1.25, 0.95, 0.6), smoothstep(0.75, 1.0, vH));",
-    fragEmissive: 'totalEmissiveRadiance += diffuseColor.rgb * 0.35 * pow(max(dot(normalize(vDeepWP - cameraPosition), uSunDir), 0.0), 2.0);',
-    uniforms: { uCurrent: { value: CURRENT } },
-    causticScale: 0.7,
+  const mat = patchUnderwater(new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0, side: THREE.DoubleSide }), {
+    vertexPars: 'uniform vec3 uCurrent; varying vec2 vBlade;', vertexBegin: GRASS_BEGIN, uniforms: { uCurrent: { value: CURRENT } },
+    fragPars: 'varying vec2 vBlade;',
+    fragColor: /* glsl */`{
+      float t = vBlade.x;
+      vec3 c = mix(vec3(0.10, 0.13, 0.035), mix(vec3(0.20, 0.30, 0.055), vec3(0.34, 0.33, 0.07), vBlade.y), smoothstep(0.0, 0.7, t));
+      c = mix(c, vec3(0.34, 0.25, 0.15), smoothstep(0.72, 1.0, t + (vBlade.y - 0.5) * 0.35) * 0.8); // old tips are brown and furred
+      diffuseColor.rgb = c;
+      deepAO = 0.18 + 0.82 * smoothstep(0.0, 0.75, t); deepTrans = 0.9;
+    }`,
   });
-  mat.vertexColors = false;
-  // per-instance tint via instanceColor
   const im = new THREE.InstancedMesh(blade, mat, mats.length);
-  const c = new THREE.Color();
-  mats.forEach((m, i) => { im.setMatrixAt(i, m); c.setHSL(0.16 + rnd() * 0.1, 0.4 + rnd() * 0.2, 0.35 + rnd() * 0.3); im.setColorAt(i, c); });
-  im.receiveShadow = false; im.castShadow = false;
-  im.computeBoundingSphere();
-  // vColor is defined by instanceColor (USE_INSTANCING_COLOR -> USE_COLOR)
+  mats.forEach((m, i) => im.setMatrixAt(i, m));
+  im.receiveShadow = true;
+  im.computeBoundingSphere(); im.boundingSphere.radius += 1;
   world.add(im);
   return im;
 }
-
-export { SWAY_PARS, SWAY_BEGIN };

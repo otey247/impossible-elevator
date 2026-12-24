@@ -1,12 +1,115 @@
 import * as THREE from 'three';
-import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Simplex, mulberry32 } from '../../core/noise.js';
-import { canvas, toTexture } from '../../cab/textures.js';
-import { patchUnderwater, animatedDepthMaterial } from './env.js';
+import { patchUnderwater, animatedDepthMaterial, BUMP_GLSL } from './env.js';
 import { CURRENT } from './seabed.js';
+import { groundHeight, terrainHeight, templeHeight, reefness, keepClear, channelX, DOORWAY, TEMPLE } from './layout.js';
 
 const TAU = Math.PI * 2;
 const _up = new THREE.Vector3(0, 1, 0);
+
+/* ---------------- colour: [body, growing tips] ---------------- */
+const PAL = {
+  gold: [[0.52, 0.24, 0.03], [1.0, 0.72, 0.24]], tan: [[0.42, 0.21, 0.09], [0.96, 0.72, 0.46]], cream: [[0.56, 0.40, 0.22], [1.0, 0.88, 0.66]],
+  rose: [[0.50, 0.13, 0.14], [0.96, 0.55, 0.48]], coral: [[0.62, 0.17, 0.07], [1.0, 0.56, 0.30]], mauve: [[0.27, 0.12, 0.33], [0.74, 0.52, 0.86]], blue: [[0.12, 0.13, 0.42], [0.45, 0.52, 0.98]],
+  olive: [[0.15, 0.17, 0.045], [0.52, 0.55, 0.20]], jade: [[0.05, 0.20, 0.13], [0.30, 0.72, 0.46]], plum: [[0.20, 0.06, 0.12], [0.55, 0.26, 0.36]],
+  orange: [[0.72, 0.22, 0.015], [1.0, 0.52, 0.07]], yellow: [[0.82, 0.44, 0.02], [1.0, 0.80, 0.18]], red: [[0.52, 0.035, 0.03], [0.90, 0.22, 0.12]], magenta: [[0.46, 0.05, 0.26], [0.98, 0.42, 0.66]], white: [[0.70, 0.52, 0.48], [1.0, 0.90, 0.84]],
+};
+
+/** What grows where. s: size range, tilt: how much it leans with the ground, two: seen from both sides. */
+const KINDS = {
+  staghornA: { s: [0.75, 1.7], tilt: 0.25, c: ['gold', 'cream', 'tan', 'blue', 'mauve'], sink: 0.02 },
+  staghornB: { s: [0.75, 1.6], tilt: 0.35, c: ['tan', 'gold', 'cream', 'mauve'], sink: 0.02 },
+  table: { s: [0.7, 1.7], tilt: 0.12, c: ['tan', 'gold', 'olive', 'plum'], sink: 0.02 },
+  bush: { s: [0.6, 1.5], tilt: 0.8, c: ['rose', 'coral', 'cream', 'mauve', 'gold'], sink: 0.05 },
+  foliose: { s: [0.7, 1.7], tilt: 0.5, c: ['tan', 'olive', 'plum', 'mauve'], sink: 0.04, two: true, trans: 0.35 },
+  lobes: { s: [0.6, 1.9], tilt: 0.7, c: ['olive', 'gold', 'tan', 'jade'], sink: 0.12 },
+  brain: { s: [0.5, 1.7], tilt: 0.7, c: ['jade', 'gold', 'olive', 'tan'], sink: 0.1, brain: 1 },
+  tubes: { s: [0.7, 1.4], tilt: 0.4, c: ['yellow', 'mauve', 'orange', 'blue'], sink: 0.03, two: true },
+  barrel: { s: [0.6, 1.1], tilt: 0.15, c: ['plum', 'coral', 'rose'], sink: 0.06, two: true },
+  soft: { s: [0.7, 1.5], tilt: 0.6, c: ['magenta', 'red', 'orange', 'rose', 'white'], sink: 0.02, sway: 0.10, trans: 0.7 },
+  fingers: { s: [0.7, 1.5], tilt: 0.6, c: ['cream', 'jade', 'olive', 'rose'], sink: 0.02, sway: 0.16, trans: 0.4 },
+  clutter: { s: [0.8, 1.35], tilt: 0.9, c: ['gold', 'rose', 'tan', 'mauve', 'coral'], sink: 0.05 },
+};
+const KIND = Object.keys(KINDS), HUE = Object.keys(PAL);
+
+/* ---------------- one material for every stony and soft coral ---------------- */
+const sway = (matrix, amount) => /* glsl */`
+  {
+    vec3 ip = ${matrix}[3].xyz; mat3 im3 = mat3(${matrix});
+    float h = max(position.y, 0.0), ph = uTime * 0.95 - dot(ip.xz, uCurrent.xz) * 0.55;
+    vec3 push = uCurrent * (0.5 + 0.5 * sin(ph - h * 1.4)) + vec3(-uCurrent.z, 0.0, uCurrent.x) * 0.35 * sin(uTime * 1.4 + ip.x * 3.0 - h * 2.0);
+    transformed += (transpose(im3) * push) / dot(im3[0], im3[0]) * ${amount} * h * h * 2.2;
+  }`;
+
+/** Per colony the batch colour carries: hue index, brightness, kind index, random. */
+function coralMaterial(tex, two) {
+  const uniforms = {
+    uDetail: { value: tex.detail }, uCurrent: { value: CURRENT },
+    uPal: { value: HUE.flatMap((n) => PAL[n].map((c) => new THREE.Vector3(...c))) },
+    uKind: { value: KIND.map((n) => new THREE.Vector4(KINDS[n].sway || 0, KINDS[n].trans || 0, KINDS[n].brain || 0, KINDS[n].two ? 1 : 0)) },
+  };
+  return patchUnderwater(new THREE.MeshStandardMaterial({ roughness: 0.72, metalness: 0, side: two ? THREE.DoubleSide : THREE.FrontSide }), {
+    uniforms, envIntensity: 1.45, // living tissue scatters light and glows a little by itself
+    vertexPars: `attribute vec4 aM; uniform vec3 uPal[${HUE.length * 2}], uCurrent; uniform vec4 uKind[${KIND.length}]; varying vec4 vM, vKind; varying vec3 vBody, vTip, vOP, vON;`,
+    vertexBegin: `{
+      vec4 who = getBatchingColor(getIndirectIndex(gl_DrawID)); int hue = int(who.x + 0.5) * 2;
+      vKind = uKind[int(who.z + 0.5)];
+      if (vKind.x > 0.0) ${sway('batchingMatrix', 'vKind.x')}
+      vM = aM; vBody = uPal[hue] * who.y; vTip = min(uPal[hue + 1] * (0.4 + 0.6 * who.y), 1.0); vON = normal;
+      vOP = position * length(batchingMatrix[0].xyz) + who.w * 7.0; // real size, so polyps stay polyp-sized
+    }`,
+    fragPars: `varying vec4 vM, vKind; varying vec3 vBody, vTip, vOP, vON; uniform sampler2D uDetail; float coralH;
+      vec3 skin(vec3 p, vec3 n) { vec3 w = pow(abs(normalize(n)), vec3(5.0)); w /= w.x + w.y + w.z; return texture2D(uDetail, p.xz).rgb * w.y + texture2D(uDetail, p.zy).rgb * w.x + texture2D(uDetail, p.xy).rgb * w.z; }
+      ${BUMP_GLSL}`,
+    fragColor: /* glsl */`
+      {
+        float near = 1.0 - smoothstep(5.0, 16.0, length(vDeepWP - cameraPosition));
+        vec3 d = skin(vOP * mix(2.6, 1.7, vKind.z), vON);
+        float maze = smoothstep(0.2, 0.75, d.g), h = mix(d.r, maze, vKind.z);
+        vec3 c = mix(mix(vBody, vTip, clamp(vM.g + (h - 0.35) * 0.30 * near, 0.0, 1.0)), mix(vBody * 0.55, mix(vBody, vTip, 0.62), maze), vKind.z);
+        c *= (0.80 + 0.4 * d.b) * (0.82 + 0.36 * vM.b);
+        // bare skeleton and algae low down, silt in the hollows
+        c = mix(vec3(0.17, 0.13, 0.085), c, smoothstep(0.16, 0.62, vM.r + 0.25 * d.b));
+        c *= 1.0 - mix(0.35, 0.88, vKind.w) * vM.a * (1.0 - vKind.z);
+        diffuseColor = vec4(c, 1.0);
+        deepAO = vM.r * vM.r * (0.75 + 0.25 * h); deepTrans = vKind.y;
+        coralH = (h + d.b * 0.25) * near * mix(0.0045, 0.014, vKind.z);
+      }`,
+    fragNormal: 'normal = deepBump(-vViewPosition, normal, coralH, 1.0);',
+    // many corals glow faintly under blue light
+    fragEmissive: 'totalEmissiveRadiance += vTip * vTip * smoothstep(0.45, 1.0, vM.g) * vec3(0.05, 0.06, 0.05) * deepDaylight(vDeepWP.y);',
+  });
+}
+
+/**
+ * All colonies in one draw: each is culled on its own and drawn at one of three levels of detail,
+ * chosen for whichever camera is looking. The shadow pass takes the coarsest and skips the small fry.
+ */
+class Garden extends THREE.BatchedMesh {
+  constructor(plants, geo, material, high) {
+    const kinds = [...new Set(plants.map((p) => p.kind))], levels = kinds.flatMap((k) => [geo[k], geo[`${k}_`], geo[`${k}__`]]);
+    super(plants.length, levels.reduce((n, g) => n + g.attributes.position.count, 0), levels.reduce((n, g) => n + g.index.count, 0), material);
+    const ids = new Map(kinds.map((k) => [k, ['', '_', '__'].map((l) => this.addGeometry(geo[k + l]))])), who = new THREE.Vector4();
+    this.plants = plants.map((p) => {
+      const lod = ids.get(p.kind), i = this.addInstance(lod[2]);
+      this.setMatrixAt(i, p.m); this.setColorAt(i, who.set(p.hue, p.v, KIND.indexOf(p.kind), p.w));
+      return { lod, fine: p.kind === 'clutter' ? 0.55 : 1, r: p.r, x: p.m.elements[12], y: p.m.elements[13], z: p.m.elements[14] };
+    });
+    this.reach = high ? 0.86 : 0.45; this.shade = high ? 0.42 : 0.8;
+    this.frustumCulled = false; // every colony is tested by itself
+    this.castShadow = this.receiveShadow = true;
+  }
+  onBeforeRender(renderer, scene, camera, geometry, material) {
+    const { x, y, z } = camera.getWorldPosition(_s), k = this.reach;
+    for (let i = 0; i < this.plants.length; i++) {
+      const p = this.plants[i], d = scene ? Math.sqrt((p.x - x) ** 2 + (p.y - y) ** 2 + (p.z - z) ** 2) / k : 0;
+      this.setGeometryIdAt(i, p.lod[!scene ? 2 : d < (3.5 + p.r * 4) * p.fine ? 0 : d < 7 + p.r * 11 ? 1 : 2]);
+      this.setVisibleAt(i, scene ? d < 26 + p.r * 45 : p.r > this.shade); // no scene: this is the shadow pass
+    }
+    super.onBeforeRender(renderer, scene, camera, geometry, material);
+  }
+}
 
 function colorize(g, fn) {
   const p = g.attributes.position;
@@ -22,165 +125,6 @@ function colorize(g, fn) {
 }
 function strip(g) { for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal' && k !== 'color' && k !== 'aT' && k !== 'aSeed') g.deleteAttribute(k); return g; }
 
-/** Tapered cylinder between two points. */
-function branch(a, b, r0, r1, radial = 5) {
-  const len = a.distanceTo(b);
-  const g = new THREE.CylinderGeometry(r1, r0, len, radial, 1, true);
-  g.translate(0, len / 2, 0);
-  const q = new THREE.Quaternion().setFromUnitVectors(_up, new THREE.Vector3().subVectors(b, a).normalize());
-  g.applyQuaternion(q); g.translate(a.x, a.y, a.z);
-  return g;
-}
-
-/* ---------------- branching (staghorn) coral ---------------- */
-function staghorn(seed, { tint = [0.75, 0.55, 0.5], tip = [0.95, 0.9, 0.82] } = {}) {
-  const rnd = mulberry32(seed);
-  const parts = [];
-  const grow = (a, dir, len, r, depth) => {
-    const b = a.clone().addScaledVector(dir, len);
-    parts.push({ g: branch(a, b, r, r * 0.72), d0: depth, d1: depth + 1 });
-    // rounded tip
-    if (depth >= 3 || len < 0.06) {
-      const s = new THREE.SphereGeometry(r * 0.72, 5, 3); s.translate(b.x, b.y, b.z);
-      parts.push({ g: s, d0: depth + 1, d1: depth + 1 });
-      return;
-    }
-    const n = depth === 0 ? 4 + Math.floor(rnd() * 2) : 2 + Math.floor(rnd() * 2);
-    for (let i = 0; i < n; i++) {
-      const nd = dir.clone().add(new THREE.Vector3((rnd() - 0.5) * 1.3, rnd() * 0.5 + 0.15, (rnd() - 0.5) * 1.3)).normalize();
-      grow(b, nd, len * (0.7 + rnd() * 0.25), r * 0.8, depth + 1);
-    }
-  };
-  grow(new THREE.Vector3(0, -0.05, 0), new THREE.Vector3(0, 1, 0), 0.2, 0.085, 0);
-  const geos = parts.map(({ g, d0 }) => {
-    strip(g);
-    const k = Math.min(1, d0 / 4);
-    return colorize(g, () => [tint[0] + (tip[0] - tint[0]) * k * k, tint[1] + (tip[1] - tint[1]) * k * k, tint[2] + (tip[2] - tint[2]) * k * k]);
-  });
-  return mergeGeometries(geos);
-}
-
-/* ---------------- brain coral ---------------- */
-function brainCoral(seed) {
-  const S = new Simplex(seed);
-  const g = new THREE.SphereGeometry(1, 56, 28, 0, TAU, 0, Math.PI * 0.55);
-  strip(g);
-  const p = g.attributes.position;
-  const v = new THREE.Vector3();
-  const hs = new Float32Array(p.count);
-  for (let i = 0; i < p.count; i++) {
-    v.fromBufferAttribute(p, i);
-    const n = S.noise3(v.x * 2.2, v.y * 2.2, v.z * 2.2) + 0.4 * S.noise3(v.x * 5, v.y * 5, v.z * 5);
-    const ridge = Math.abs(Math.sin(n * 9));
-    const h = Math.pow(ridge, 0.6);
-    hs[i] = h;
-    v.multiplyScalar(1 + h * 0.045);
-    v.y = v.y * 0.75 - 0.15;
-    p.setXYZ(i, v.x, v.y, v.z);
-  }
-  g.computeVertexNormals();
-  return colorize(g, (vv, i) => { const h = hs[i]; return [0.42 + h * 0.3, 0.42 + h * 0.25, 0.22 + h * 0.12]; });
-}
-
-/* ---------------- table coral ---------------- */
-function tableCoral(seed) {
-  const S = new Simplex(seed);
-  // ring segments for curl
-  const g = new THREE.RingGeometry(0.05, 1, 40, 6);
-  g.rotateX(-Math.PI / 2);
-  strip(g);
-  const p = g.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i), z = p.getZ(i), r = Math.hypot(x, z), a = Math.atan2(z, x);
-    const edge = 1 + S.noise2(Math.cos(a) * 1.5, Math.sin(a) * 1.5) * 0.18;
-    const rr = r * edge;
-    p.setXYZ(i, Math.cos(a) * rr, 0.6 + rr * rr * 0.12 + S.noise2(x * 3, z * 3) * 0.02, Math.sin(a) * rr);
-  }
-  g.computeVertexNormals();
-  const top = g.clone();
-  const bot = g.clone(); bot.translate(0, -0.04, 0);
-  const bi = bot.index.array; for (let i = 0; i < bi.length; i += 3) { const t = bi[i]; bi[i] = bi[i + 1]; bi[i + 1] = t; }
-  bot.computeVertexNormals();
-  const stem = branch(new THREE.Vector3(0, -0.1, 0), new THREE.Vector3(0, 0.6, 0), 0.12, 0.08, 7); strip(stem);
-  const all = [top, bot, stem].map((gg) => colorize(gg, (v) => { const r = Math.hypot(v.x, v.z); return [0.5 + r * 0.25, 0.48 + r * 0.18, 0.35 + r * 0.1]; }));
-  return mergeGeometries(all);
-}
-
-/* ---------------- sponges ---------------- */
-function barrelSponge(seed) {
-  const S = new Simplex(seed);
-  const pts = [];
-  const H = 1;
-  // outside going up, lip, inside going down
-  for (let i = 0; i <= 10; i++) { const t = i / 10; pts.push(new THREE.Vector2(0.35 + Math.sin(t * Math.PI * 0.85) * 0.28 + t * 0.12, t * H)); }
-  pts.push(new THREE.Vector2(0.72, H + 0.03));
-  for (let i = 10; i >= 2; i--) { const t = i / 10; pts.push(new THREE.Vector2(0.27 + Math.sin(t * Math.PI * 0.85) * 0.22 + t * 0.1, t * H - 0.02)); }
-  const g = new THREE.LatheGeometry(pts, 36);
-  strip(g);
-  const p = g.attributes.position;
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i), y = p.getY(i), z = p.getZ(i), a = Math.atan2(z, x);
-    const ridge = 1 + Math.pow(Math.abs(Math.sin(a * 9)), 3) * 0.05 + S.noise3(x * 3, y * 3, z * 3) * 0.04;
-    p.setXYZ(i, x * ridge, y, z * ridge);
-  }
-  g.computeVertexNormals();
-  return colorize(g, (v) => [0.55 + v.y * 0.1, 0.32 + v.y * 0.05, 0.25]);
-}
-
-function tubeCluster(seed) {
-  const rnd = mulberry32(seed);
-  const geos = [];
-  const n = 3 + Math.floor(rnd() * 4);
-  for (let k = 0; k < n; k++) {
-    const h = 0.5 + rnd() * 0.9, r = 0.05 + rnd() * 0.04;
-    const pts = [new THREE.Vector2(r * 0.8, 0), new THREE.Vector2(r, h * 0.5), new THREE.Vector2(r * 1.15, h), new THREE.Vector2(r * 0.8, h - 0.01), new THREE.Vector2(r * 0.75, h * 0.6)];
-    const g = new THREE.LatheGeometry(pts, 10);
-    strip(g);
-    const ang = rnd() * TAU, off = rnd() * 0.12;
-    g.rotateZ((rnd() - 0.5) * 0.35); g.rotateX((rnd() - 0.5) * 0.35);
-    g.translate(Math.cos(ang) * off, 0, Math.sin(ang) * off);
-    geos.push(colorize(g, (v) => { const t = v.y; return [0.8 + t * 0.1, 0.62 + t * 0.15, 0.2]; }));
-  }
-  return mergeGeometries(geos);
-}
-
-/* ---------------- sea fan texture ---------------- */
-function seaFanTexture() {
-  const W = 512, H = 512;
-  const c = canvas(W, H);
-  const x = c.getContext('2d');
-  const rnd = mulberry32(42);
-  x.clearRect(0, 0, W, H);
-  x.strokeStyle = '#fff'; x.lineCap = 'round'; x.lineJoin = 'round';
-  // collect segments per depth, then stroke each depth in one path (fast on any canvas backend)
-  const levels = [];
-  const pts = [];
-  const grow = (px, py, ang, len, d) => {
-    if (d > 8 || len < 4) return;
-    let cx = px, cy = py;
-    const seg = [[cx, cy]];
-    for (let i = 0; i < 6; i++) { ang += (rnd() - 0.5) * 0.25; cx += Math.cos(ang) * len / 6; cy += Math.sin(ang) * len / 6; seg.push([cx, cy]); pts.push([cx, cy]); }
-    (levels[d] = levels[d] || []).push(seg);
-    for (let i = 0; i < 2; i++) grow(cx, cy, ang + (i === 0 ? -1 : 1) * (0.25 + rnd() * 0.35), len * (0.72 + rnd() * 0.12), d + 1);
-  };
-  grow(W / 2, H - 4, -Math.PI / 2, 110, 0);
-  levels.forEach((segs, d) => {
-    x.lineWidth = Math.max(1.3, 9 * Math.pow(0.7, d));
-    x.beginPath();
-    for (const seg of segs) { x.moveTo(seg[0][0], seg[0][1]); for (let i = 1; i < seg.length; i++) x.lineTo(seg[i][0], seg[i][1]); }
-    x.stroke();
-  });
-  // fine cross-links (the lattice of a gorgonian)
-  x.lineWidth = 1.2;
-  x.beginPath();
-  for (let k = 0; k < 1600; k++) {
-    const [px, py] = pts[Math.floor(rnd() * pts.length)];
-    const a = rnd() * TAU, l = 5 + rnd() * 11;
-    x.moveTo(px, py); x.lineTo(px + Math.cos(a) * l, py + Math.sin(a) * l);
-  }
-  x.stroke();
-  return toTexture(c, { srgb: false });
-}
 
 /* ---------------- anemone ---------------- */
 function anemoneGeometry(seed, tentacles = 90) {
@@ -283,86 +227,132 @@ function urchinGeometry(seed) {
   return mergeGeometries(geos);
 }
 
-/* ---------------- placement helpers ---------------- */
-function instanced(world, geo, mat, list, { cast = false, receive = true, depth = null } = {}) {
-  if (!list.length) return null;
-  const im = new THREE.InstancedMesh(geo, mat, list.length);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), c = new THREE.Color();
-  list.forEach((it, i) => {
-    q.setFromEuler(new THREE.Euler(it.rx || 0, it.ry || 0, it.rz || 0));
-    m.compose(it.p, q, typeof it.s === 'number' ? new THREE.Vector3(it.s, it.s, it.s) : it.s);
-    im.setMatrixAt(i, m);
-    if (it.c) im.setColorAt(i, c.setRGB(it.c[0], it.c[1], it.c[2]));
+/* ---------------- sea fans and feather stars, cut from the lace atlas ---------------- */
+function fanGeometry(variant) {
+  const g = new THREE.PlaneGeometry(1, 1, 8, 8); g.translate(0, 0.5, 0);
+  const p = g.attributes.position, uv = g.attributes.uv;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i);
+    p.setZ(i, x * x * 0.35 - 0.05 * Math.sin(y * 5 + variant * 2) + Math.sin(x * 9 + variant) * 0.02);
+    uv.setXY(i, (x + 0.5) * 0.5 + variant * 0.5, 0.2 + y * 0.8);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+function featherGeometry(arms = 17) {
+  const rnd = mulberry32(19), pos = [], uv = [], idx = [];
+  for (let a = 0; a < arms; a++) {
+    const yaw = a / arms * TAU + (rnd() - 0.5) * 0.3, up = 0.9 + (a % 3) * 0.55 + rnd() * 0.2, L = 0.3 + rnd() * 0.12, n = 7, base = pos.length / 3;
+    const c = Math.cos(yaw), s = Math.sin(yaw), roll = (rnd() - 0.5) * 1.2;
+    let r = 0.015, y = 0.02, ang = 0.35 + up * 0.35;
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, w = 0.05;
+      for (const e of [-1, 1]) { const side = e * w, k = roll * 0.5; pos.push(c * r - s * side * Math.cos(k), y + side * Math.sin(k), s * r + c * side * Math.cos(k)); uv.push(t * 0.98 + 0.01, 0.1 + e * 0.095); }
+      r += Math.cos(ang) * L / n; y += Math.sin(ang) * L / n; ang += t < 0.6 ? 0.1 : 0.5; // tips curl in
+      if (i < n) { const b = base + i * 2; idx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2); }
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx); g.computeVertexNormals();
+  return g;
+}
+
+function laceMaterial(tex, amount) {
+  const uniforms = { uCurrent: { value: CURRENT }, uSway: { value: amount } };
+  const pars = 'uniform vec3 uCurrent; uniform float uSway;';
+  const mat = patchUnderwater(new THREE.MeshStandardMaterial({ alphaMap: tex.lace, alphaTest: 0.42, alphaToCoverage: true, side: THREE.DoubleSide, roughness: 0.8, metalness: 0 }), {
+    vertexPars: pars, vertexBegin: sway('instanceMatrix', 'uSway'), uniforms,
+    fragColor: `diffuseColor.rgb *= 0.55 + 0.6 * texture2D(uLight, vDeepWP.xy * 0.9 + vDeepWP.z).b; deepTrans = 0.75; deepAO = 0.85;
+      diffuseColor.a *= 1.0 + 0.35 * clamp(log2(max(length(fwidth(vAlphaMapUv)) * 700.0, 1.0)), 0.0, 4.0); // thin twigs must not vanish with distance`,
   });
-  im.castShadow = cast; im.receiveShadow = receive;
+  return { mat, depth: animatedDepthMaterial({ vertexPars: pars, vertexBegin: sway('instanceMatrix', 'uSway'), uniforms, alphaMap: tex.lace, alphaTest: 0.42 }) };
+}
+
+/* ---------------- planting ---------------- */
+const _n = new THREE.Vector3(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _s = new THREE.Vector3();
+function slope(x, z, out = _n) { const e = 0.35; return out.set(terrainHeight(x - e, z) - terrainHeight(x + e, z), 2 * e, terrainHeight(x, z - e) - terrainHeight(x, z + e)).normalize(); }
+
+function instanced(world, geo, mat, list, { cast = false, depth = null } = {}) {
+  if (!list.length) return null;
+  const im = new THREE.InstancedMesh(geo, mat, list.length), c = new THREE.Color();
+  list.forEach((it, i) => { im.setMatrixAt(i, it.m); if (it.c) im.setColorAt(i, c.setRGB(...it.c)); });
+  im.castShadow = cast; im.receiveShadow = true;
   if (depth) im.customDepthMaterial = depth;
   im.computeBoundingSphere();
   world.add(im);
   return im;
 }
 
+export const matrix = (x, y, z, s = 1, ry = 0, n = null, tilt = 0) => {
+  _q.setFromAxisAngle(_up, ry);
+  if (n && tilt) { _q2.setFromUnitVectors(_up, _s.copy(_up).lerp(n, tilt).normalize()); _q.premultiply(_q2); }
+  return new THREE.Matrix4().compose(new THREE.Vector3(x, y, z), _q, typeof s === 'number' ? _s.set(s, s, s) : s);
+};
+
 /**
- * Build all reef life. `sites` = arrays of placements prepared by the floor:
- * { staghorn:[{p,s,ry,c}], brain:[], table:[], barrel:[], tubes:[], fans:[], anemones:[], stars:[], urchins:[] }
+ * Plant the reef. `heroes` are placed by hand: [kind, x, z, size, colour, yaw?, y?]. Everything else is
+ * scattered over the living ground, in drifts of the same species, big colonies first. `perches` are
+ * tops of fallen stones [x, z, y] that something has settled on.
  */
-export function buildReef(world, sites, T = () => {}) {
-  const out = {};
-  const coralMat = patchUnderwater(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, metalness: 0 }));
-  // staghorn: three variants
-  const stag = [staghorn(5, { tint: [0.72, 0.36, 0.3], tip: [0.98, 0.8, 0.7] }), staghorn(9, { tint: [0.48, 0.26, 0.52], tip: [0.85, 0.7, 0.95] }), staghorn(13, { tint: [0.68, 0.55, 0.3], tip: [0.95, 0.9, 0.62] })];
-  stag.forEach((g, i) => instanced(world, g, coralMat, sites.staghorn.filter((_, k) => k % 3 === i), { cast: true }));
-  T('reef:stag');
-  const brainG = [brainCoral(3), brainCoral(17)];
-  brainG.forEach((g, i) => instanced(world, g, coralMat, sites.brain.filter((_, k) => k % 2 === i), { cast: true }));
-  T('reef:brain');
-  instanced(world, tableCoral(21), coralMat, sites.table, { cast: true });
-  T('reef:table');
-  const spongeMat = patchUnderwater(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, side: THREE.DoubleSide }));
-  instanced(world, barrelSponge(4), spongeMat, sites.barrel, { cast: true });
-  T('reef:barrel');
-  const tubes = [tubeCluster(7), tubeCluster(8)];
-  tubes.forEach((g, i) => instanced(world, g, spongeMat, sites.tubes.filter((_, k) => k % 2 === i), { cast: false }));
+export function buildReef(world, { tex, geo, quality, heroes = [], perches = [] }) {
+  const rnd = mulberry32(4711), S = new Simplex(99), high = quality === 'high';
+  const plants = []; // { kind, x, z, r, m, hue, v, w }
+  const cells = new Map(), key = (x, z) => `${Math.floor(x)},${Math.floor(z)}`;
+  const crowded = (x, z, r, pack) => {
+    for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) for (const p of cells.get(key(x + i, z + j)) || []) if (Math.hypot(p.x - x, p.z - z) < (p.r + r) * pack) return true;
+    return false;
+  };
+  const pathDistance = (x, z) => (z > 1 ? Math.hypot(x, z - 1) : z < -24 ? 99 : Math.min(Math.abs(x - channelX(z)), Math.hypot(x - DOORWAY.x, z - DOORWAY.z) + 1));
+  const put = (kind, x, z, s, col, ry = rnd() * TAU, y = null) => {
+    const k = KINDS[kind], p = { kind, x, z, r: geo[kind].boundingSphere.radius * s, hue: HUE.indexOf(col), v: 0.8 + rnd() * 0.4, w: rnd(), m: matrix(x, (y ?? groundHeight(x, z)) - k.sink * s, z, s, ry, y === null ? slope(x, z, new THREE.Vector3()) : null, k.tilt) };
+    plants.push(p);
+    const id = key(x, z); if (!cells.has(id)) cells.set(id, []); cells.get(id).push(p);
+  };
+  for (const [kind, x, z, s, col, ry, y] of heroes) put(kind, x, z, s, col, ry, y);
 
-  T('reef:tubes');
-  // sea fans: alpha-tested lattice, gently swaying
-  const fanTex = seaFanTexture();
-  T('reef:fantex');
-  const fanGeo = new THREE.PlaneGeometry(1, 1, 4, 4); fanGeo.translate(0, 0.5, 0);
-  const FAN_PARS = 'uniform vec3 uCurrent;';
-  const FAN_BEGIN = `{
-    float hh = position.y;
-    #ifdef USE_INSTANCING
-      vec3 ip = instanceMatrix[3].xyz;
-    #else
-      vec3 ip = vec3(0.0);
-    #endif
-    float s = sin(uTime * 0.9 - dot(ip.xz, uCurrent.xz) * 0.5 + ip.x);
-    transformed.z += s * hh * hh * 0.12;
-    transformed.x += sin(uTime * 1.3 + ip.z) * hh * hh * 0.03;
-  }`;
-  const fanMat = patchUnderwater(new THREE.MeshStandardMaterial({ alphaMap: fanTex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.85, metalness: 0 }), {
-    vertexPars: FAN_PARS, vertexBegin: FAN_BEGIN, uniforms: { uCurrent: { value: CURRENT } },
-    fragEmissive: 'totalEmissiveRadiance += diffuseColor.rgb * 0.25 * pow(max(dot(normalize(vDeepWP - cameraPosition), uSunDir), 0.0), 2.0);',
-  });
-  const fanDepth = animatedDepthMaterial({ vertexPars: FAN_PARS, vertexBegin: FAN_BEGIN, uniforms: { uCurrent: { value: CURRENT } }, alphaMap: fanTex, alphaTest: 0.5 });
-  out.fans = instanced(world, fanGeo, fanMat, sites.fans, { cast: true, depth: fanDepth });
+  const pick = (list, x, z, salt) => list[Math.min(list.length - 1, Math.floor((S.noise2(x * 0.16 + salt, z * 0.16) * 0.5 + 0.5) * 0.999 * list.length * (0.75 + rnd() * 0.5)))] ?? list[0];
+  const scatter = (kinds, tries, s0, reefMin, { w = 58, z0 = 17, z1 = -44, pack = 0.62 } = {}) => {
+    for (let i = 0; i < tries; i++) {
+      const x = (rnd() - 0.5) * w + 0.5, z = z0 + rnd() * (z1 - z0);
+      if (reefness(x, z) < reefMin || keepClear(x, z, 0.25 * s0)) continue;
+      const kind = pick(kinds, x, z, s0 * 7), k = KINDS[kind], far = Math.min(1, pathDistance(x, z) / 14);
+      const s = s0 * (k.s[0] + (k.s[1] - k.s[0]) * rnd() ** 1.5) * (0.85 + far * 0.6);
+      if (crowded(x, z, geo[kind].boundingSphere.radius * s, pack)) continue;
+      put(kind, x, z, s, pick(k.c, x, z, 31 + kind.length));
+    }
+  };
+  const d = high ? 1 : 0.5;
+  scatter(['table', 'barrel', 'lobes', 'staghornB', 'brain', 'foliose'], 420 * d, 1.25, 0.75);
+  scatter(['staghornB', 'table', 'soft', 'lobes', 'bush', 'fingers', 'tubes'], 260 * d, 1.1, 0.6, { w: 44, z0: -43, z1: -50, pack: 0.5 }); // the lip of the drop-off
+  scatter(['staghornA', 'foliose', 'bush', 'soft', 'staghornB', 'lobes', 'tubes', 'brain', 'fingers'], 1500 * d, 0.85, 0.6);
+  scatter(['bush', 'fingers', 'soft', 'clutter', 'tubes', 'bush', 'clutter', 'brain'], 2600 * d, 0.55, 0.42);
 
-  T('reef:fans');
-  // anemones
-  const anemMat = patchUnderwater(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, metalness: 0 }), {
+  scatter(['clutter', 'bush', 'fingers', 'clutter', 'brain', 'soft'], 1500 * d, 0.5, 0.5, { w: 17, z0: 1, z1: -14, pack: 0.42 }); // no bare rock beside the path
+  // the reef has moved in on the temple: steps, plinths and whatever fell
+  const T = TEMPLE, edge = () => (rnd() < 0.7 ? [T.x + (rnd() - 0.5) * (T.w - 1), T.front - rnd() ** 1.5 * 4.2] : [T.x + (rnd() < 0.5 ? -1 : 1) * (T.w / 2 - rnd() * 3.5), T.z + (rnd() - 0.5) * T.d]);
+  for (let i = 0; i < 110 * d; i++) { const [x, z] = edge(), kind = pick(['bush', 'fingers', 'brain', 'soft', 'staghornA', 'tubes', 'lobes', 'clutter'], x, z, 5), s = 0.5 + rnd() ** 2 * 1.1; if (!crowded(x, z, 0.4 * s, 0.6)) put(kind, x, z, s, pick(KINDS[kind].c, x * 3, z, 3), undefined, templeHeight(x, z) - 0.02); }
+  for (const [x, z, y] of perches) for (let i = 0; i < 3; i++) { const kind = ['bush', 'fingers', 'soft', 'brain', 'tubes', 'clutter'][Math.floor(rnd() * 6)]; put(kind, x + (rnd() - 0.5) * 0.9, z + (rnd() - 0.5) * 0.9, 0.4 + rnd() * 0.6, KINDS[kind].c[Math.floor(rnd() * KINDS[kind].c.length)], undefined, y - 0.12); }
+  for (const two of [false, true]) world.add(new Garden(plants.filter((p) => !!KINDS[p.kind].two === two), geo, coralMaterial(tex, two), high));
+}
+
+/** Small animals and lace: each list holds { m: Matrix4, c: [r, g, b] }. */
+export function buildReefLife(world, { tex, fans = [], feathers = [], anemones = [], stars = [], urchins = [] }) {
+  const lace = laceMaterial(tex, 0.09);
+  for (const v of [0, 1]) instanced(world, fanGeometry(v), lace.mat, fans.filter((_, i) => i % 2 === v), { cast: true, depth: lace.depth });
+  instanced(world, featherGeometry(), laceMaterial(tex, 0.2).mat, feathers);
+  const anemMat = patchUnderwater(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.45, metalness: 0 }), {
     vertexPars: TENTACLE_PARS, vertexBegin: TENTACLE_BEGIN,
     fragPars: 'varying float vT;',
-    fragColor: 'diffuseColor.rgb *= mix(vec3(0.45), vec3(1.2), vT);',
-    fragEmissive: 'totalEmissiveRadiance += vColor.rgb * smoothstep(0.75, 1.0, vT) * 0.55;',
+    fragColor: 'diffuseColor.rgb *= mix(vec3(0.30), vec3(1.1), vT); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.9, 0.62, 0.85), smoothstep(0.86, 1.0, vT) * 0.7); deepAO = 0.35 + 0.65 * vT; deepTrans = 0.8;',
     uniforms: { uCurrent: { value: CURRENT } },
   });
-  instanced(world, anemoneGeometry(1, 72), anemMat, sites.anemones.filter((_, k) => k % 2 === 0));
-  instanced(world, anemoneGeometry(2, 88), anemMat, sites.anemones.filter((_, k) => k % 2 === 1));
-
-  T('reef:anem');
+  instanced(world, anemoneGeometry(1, 150), anemMat, anemones);
   const bodyMat = patchUnderwater(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75, metalness: 0 }));
-  instanced(world, starfishGeometry(6), bodyMat, sites.stars, { cast: false });
-  instanced(world, urchinGeometry(8), bodyMat, sites.urchins, { cast: false });
-  T('reef:stars');
-  return out;
+  instanced(world, starfishGeometry(6), bodyMat, stars);
+  instanced(world, urchinGeometry(8), bodyMat, urchins);
 }
+
+export { slope };

@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { World } from './core/world.js';
 import { Portal } from './core/portal.js';
-import { PortalRenderer, PostFX } from './core/renderer.js';
+import { PortalRenderer } from './core/renderer.js';
+import { PostFX, installDistanceOutput } from './core/post.js';
 import { Player } from './core/player.js';
 import { AudioEngine } from './core/audio.js';
 import { Voice } from './core/voice.js';
@@ -50,6 +51,7 @@ renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.shadowMap.autoUpdate = false;
 renderer.info.autoReset = false; // count draw calls for the whole frame (all portal passes)
+installDistanceOutput(renderer);
 const maxPR = DEV.quality === 'low' ? 1 : Math.min(window.devicePixelRatio, 1.75);
 renderer.setPixelRatio(maxPR);
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -64,7 +66,7 @@ const player = new Player(camera, canvas);
 player.touchUI = hud;
 
 let view = { world: null, camera };
-const post = new PostFX(renderer, portals, () => view);
+const post = new PostFX(renderer, portals, () => view, DEV.quality === 'low' ? 'low' : DEV.quality === 'medium' || matchMedia('(pointer: coarse)').matches ? 'medium' : 'high');
 
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
@@ -110,7 +112,7 @@ async function build() {
 
   // ---- floors ----
   const floors = [];
-  const ctx = { renderer, audio, camera, pmrem, hud, cabEnv: env };
+  const ctx = { renderer, audio, camera, pmrem, hud, cabEnv: env, quality: post.quality };
   const mods = DEV.only ? FLOOR_MODULES.filter((m) => DEV.only.split(',').includes(m.meta.id)) : FLOOR_MODULES;
   for (let i = 0; i < mods.length; i++) {
     const mod = mods[i];
@@ -118,7 +120,7 @@ async function build() {
     await frame();
     const t0 = performance.now();
     let world;
-    try { world = mod.create(ctx); } catch (e) { console.error('floor failed', mod.meta.id, e); continue; }
+    try { world = mod.create({ ...ctx, assets: await mod.load?.(ctx) }); } catch (e) { console.error('floor failed', mod.meta.id, e); continue; }
     world.scene.matrixWorldAutoUpdate = false;
     world.scene.updateMatrixWorld(true);
     const f = { ...mod.meta, world, landing: world.landing };
@@ -200,7 +202,7 @@ function simulate(dt) {
   // update + matrices for every world that might be seen this frame
   const tick = worldsToTick(player.world, 2);
   for (const w of tick) {
-    w.update(dt, time, { player, camera, elevator, isCurrent: w === player.world, time });
+    w.update(dt, time, { player, camera, elevator, isCurrent: w === player.world, time, volumetric: post.q.volume > 0 });
     w.scene.updateMatrixWorld();
     w.renderedThisFrame = false;
   }
@@ -212,6 +214,7 @@ function simulate(dt) {
   renderer.toneMappingExposure += (targetExp - renderer.toneMappingExposure) * (1 - Math.exp(-dt * 2.5));
   const b = finale.bloomOverride || w.bloom || { strength: 0.38, radius: 0.55, threshold: 1.0 };
   Object.assign(post.bloomTarget, b);
+  post.gradeTarget = w.grade || {};
 }
 
 function draw(dt) {

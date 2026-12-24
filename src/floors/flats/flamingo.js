@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { patchProp } from './props.js';
+import { prop } from './props.js';
 
 const ni = (g) => (g.index ? g.toNonIndexed() : g);
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
-const PINK = [1.0, 0.56, 0.6], PALE = [1.0, 0.72, 0.74], COVERT = [0.96, 0.3, 0.4], BLACK = [0.04, 0.035, 0.04];
-const LEG = [0.92, 0.42, 0.5], BILL = [0.96, 0.86, 0.8];
+const PINK = [0.95, 0.60, 0.58], PALE = [0.97, 0.74, 0.72], COVERT = [0.93, 0.44, 0.44], BLACK = [0.04, 0.035, 0.04];
+const LEG = [0.80, 0.42, 0.44], BILL = [0.96, 0.86, 0.8];
 
 /** finalize a part: non-indexed, colour function per vertex, scalar attributes */
 function prep(g, colorFn, neck = 0, span = 0) {
@@ -35,66 +35,39 @@ function rod(a, b, r0, r1 = r0, seg = 5) {
   g.translate(a.x, a.y, a.z);
   return g;
 }
-function tube(pts, r0, r1, seg = 18, radial = 6) {
-  const curve = new THREE.CatmullRomCurve3(pts);
-  const g = new THREE.TubeGeometry(curve, seg, 1, radial, false);
-  // taper: rebuild radii by scaling each ring around its centre
-  const p = g.attributes.position;
+/** Skin over a spine in the yz plane; pts are [y, z, half width, half height]. */
+function loft(pts, seg = 16, radial = 10) {
+  const spine = new THREE.CatmullRomCurve3(pts.map(([y, z]) => V(0, y, z)), false, 'centripetal'), size = new THREE.CatmullRomCurve3(pts.map(([, , w, h]) => V(w, h, 0)), false, 'centripetal');
+  const pos = [], idx = [], c = V(), r = V(), t = V();
   for (let i = 0; i <= seg; i++) {
-    const t = i / seg, c = curve.getPointAt(t), r = r0 + (r1 - r0) * t;
-    for (let j = 0; j <= radial; j++) {
-      const k = i * (radial + 1) + j;
-      p.setXYZ(k, c.x + (p.getX(k) - c.x) * r, c.y + (p.getY(k) - c.y) * r, c.z + (p.getZ(k) - c.z) * r);
-    }
+    const u = i / seg; spine.getPoint(u, c); size.getPoint(u, r); spine.getTangent(u, t);
+    for (let j = 0; j <= radial; j++) { const a = j / radial * Math.PI * 2, s = Math.sin(a) * Math.max(r.y, 0.001); pos.push(Math.cos(a) * Math.max(r.x, 0.001), c.y - t.z * s, c.z + t.y * s); }
   }
-  g.computeVertexNormals();
+  for (let i = 0; i < seg; i++) for (let j = 0; j < radial; j++) { const k = i * (radial + 1) + j, n = k + radial + 1; idx.push(k, k + 1, n, k + 1, n + 1, n); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
   return g;
 }
 
-/* ---------------- standing flamingo (facing -z), ~1.3 m tall ---------------- */
+/* ---------------- standing flamingo (facing -z), ~1.5 m tall ---------------- */
 export function standingFlamingoGeometry(oneLeg = false) {
-  const parts = [];
-  const NB = V(0, 0.93, -0.22); // neck base
-  // body
-  const body = new THREE.SphereGeometry(1, 18, 12);
-  body.scale(0.15, 0.14, 0.29); body.rotateX(-0.12); body.translate(0, 0.88, 0.03);
-  parts.push(prep(body, (v) => {
-    const side = Math.abs(v.x) > 0.06 && v.y > 0.84;
-    if (side && v.z > 0.2) return BLACK;
-    if (side && v.z > -0.02) return COVERT;
-    return v.y < 0.82 ? PALE : PINK;
-  }));
-  const tail = new THREE.ConeGeometry(0.06, 0.16, 6); tail.rotateX(Math.PI / 2 + 0.25); tail.translate(0, 0.92, 0.33);
-  parts.push(prep(tail, (v) => (v.z > 0.36 ? BLACK : PINK)));
-  // the S-curved neck
-  const neckPts = [NB, V(0, 1.03, -0.32), V(0, 1.17, -0.3), V(0, 1.28, -0.2), V(0, 1.38, -0.18), V(0, 1.45, -0.24), V(0, 1.47, -0.3)];
-  const nk = tube(neckPts, 0.04, 0.019, 22, 6);
-  const L = neckPts.at(-1).y - NB.y;
-  parts.push(prep(nk, PALE, (v) => Math.min(1, Math.max(0, (v.y - NB.y) / L + Math.max(0, -v.z - 0.3) * 0.5))));
-  // head + bent bill
-  const H = V(0, 1.47, -0.31);
-  const head = new THREE.SphereGeometry(0.036, 10, 8); head.scale(1, 0.95, 1.2); head.translate(H.x, H.y, H.z);
-  parts.push(prep(head, PALE, 1));
-  const bill1 = rod(V(0, 1.47, -0.335), V(0, 1.455, -0.4), 0.019, 0.014, 6);
-  const bill2 = rod(V(0, 1.455, -0.4), V(0, 1.4, -0.43), 0.014, 0.004, 6);
-  parts.push(prep(bill1, BILL, 1), prep(bill2, BLACK, 1));
-  // legs (backward-bending ankles)
-  const legs = [[0.045, false], [-0.045, oneLeg]];
-  for (const [x, tucked] of legs) {
-    const hip = V(x, 0.82, 0.05);
-    if (tucked) {
-      const ank = V(x * 0.6, 0.6, 0.12);
-      parts.push(prep(rod(hip, ank, 0.012, 0.009), LEG), prep(rod(ank, V(x * 0.4, 0.74, -0.06), 0.009, 0.008), LEG));
-    } else {
-      const ank = V(x, 0.42, 0.09), foot = V(x, -0.02, 0.04);
-      parts.push(prep(rod(hip, ank, 0.012, 0.009), LEG), prep(rod(ank, foot, 0.009, 0.008), LEG));
-      const knee = new THREE.SphereGeometry(0.014, 6, 4); knee.translate(ank.x, ank.y, ank.z);
-      parts.push(prep(knee, LEG));
-    }
+  const parts = [], base = V(0, 0.93, -0.22), top = 1.47; // the neck bends about its base
+  const feather = (v) => 0.88 + 0.12 * Math.sin(v.z * 95 + Math.cos(v.y * 70) * 1.6);
+  const shade = (c, k) => c.map((x) => x * k);
+  parts.push(prep(loft([[0.895, -0.275, 0.03, 0.035], [0.895, -0.22, 0.085, 0.09], [0.89, -0.10, 0.128, 0.137], [0.885, 0.05, 0.135, 0.145], [0.90, 0.19, 0.105, 0.112], [0.925, 0.31, 0.058, 0.05], [0.935, 0.40, 0.022, 0.012]], 18, 14), (v) => shade(v.y < 0.82 ? PALE : PINK, feather(v))));
+  const up = (v) => Math.min(1, Math.max(0, (v.y - base.y) / (top - base.y) + Math.max(0, -v.z - 0.34) * 0.5));
+  parts.push(prep(loft([[0.90, -0.17, 0.075, 0.085], [0.935, -0.275, 0.048, 0.055], [1.005, -0.355, 0.034, 0.036], [1.11, -0.375, 0.028, 0.029], [1.23, -0.32, 0.024, 0.025], [1.335, -0.262, 0.022, 0.022], [1.425, -0.262, 0.021, 0.021], [1.472, -0.305, 0.024, 0.026], [1.476, -0.345, 0.029, 0.033], [1.467, -0.383, 0.021, 0.024]], 34, 9), (v) => (v.y < 1.0 ? PINK : PALE), up));
+  parts.push(prep(loft([[1.466, -0.374, 0.020, 0.023], [1.452, -0.415, 0.017, 0.021], [1.425, -0.446, 0.013, 0.017], [1.385, -0.455, 0.004, 0.005]], 9, 7), (v) => (v.y < 1.437 ? BLACK : BILL), 1));
+  for (const s of [-1, 1]) { // folded wings, their dark flight feathers crossing under the tail
+    const wing = loft([[0.925, -0.215, 0.010, 0.02], [0.925, -0.12, 0.055, 0.085], [0.915, 0.05, 0.064, 0.105], [0.905, 0.20, 0.046, 0.075], [0.90, 0.33, 0.020, 0.030], [0.895, 0.43, 0.004, 0.006]], 18, 12);
+    wing.rotateY(-s * 0.12); wing.translate(s * 0.088, 0.012, 0);
+    parts.push(prep(wing, (v) => { const k = THREE.MathUtils.smoothstep(v.z - (v.y - 0.86) * 0.8, 0.17, 0.25), c = shade(COVERT, 0.62 + 0.44 * feather(v)), b = THREE.MathUtils.smoothstep(v.z, -0.2, 0.0); return c.map((x, i) => (PINK[i] * (1 - b) + x * b) * (1 - k) + BLACK[i] * k); }));
   }
-  const g = mergeGeometries(parts);
-  g.userData.neckBase = NB;
-  return g;
+  for (const [x, tucked] of [[0.05, false], [-0.05, oneLeg]]) { // what bends backward halfway up is the ankle
+    const hip = V(x, 0.82, 0.03), ankle = tucked ? V(x * 0.5, 0.60, 0.13) : V(x, 0.45, 0.075), foot = tucked ? V(x * 0.3, 0.76, -0.09) : V(x, -0.03, 0.03);
+    parts.push(prep(rod(hip, ankle, 0.017, 0.0085, 6), LEG), prep(rod(ankle, foot, 0.0085, 0.0075, 6), LEG), prep(new THREE.SphereGeometry(0.0145, 7, 5).translate(ankle.x, ankle.y, ankle.z), LEG));
+  }
+  return mergeGeometries(parts);
 }
 
 /* ---------------- flying flamingo (heading -z), wings in the xz plane ---------------- */
@@ -103,7 +76,7 @@ export function flyingFlamingoGeometry() {
   const body = new THREE.SphereGeometry(1, 14, 10);
   body.scale(0.13, 0.12, 0.3);
   parts.push(prep(body, (v) => (v.y < -0.04 ? PALE : PINK)));
-  const nk = tube([V(0, 0.02, -0.22), V(0, 0.03, -0.5), V(0, 0.0, -0.78), V(0, -0.02, -0.9)], 0.04, 0.02, 12, 5);
+  const nk = loft([[0.02, -0.22, 0.05, 0.05], [0.03, -0.5, 0.028, 0.028], [0, -0.78, 0.022, 0.022], [-0.02, -0.9, 0.022, 0.024]], 10, 6);
   parts.push(prep(nk, PALE));
   const head = new THREE.SphereGeometry(0.035, 8, 6); head.translate(0, -0.02, -0.93);
   parts.push(prep(head, PALE));
@@ -146,12 +119,11 @@ export function flyingFlamingoGeometry() {
 
 /** Materials: standing birds dip their heads to feed; flying birds flap (instanced, per-instance phase). */
 export function flamingoMaterials(timeU) {
-  const standing = patchProp(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }), {
+  const standing = prop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }), {
+    through: 0.10,
     uniforms: { uTime: timeU },
-    vertexPars: /* glsl */`
+    vPars: /* glsl */`
       attribute float aNeck; uniform float uTime;
-      #ifdef USE_INSTANCING
-      #endif
       vec3 flNeck(vec3 p, out float ang){
         // phase from the instance position so every bird feeds on its own rhythm
         float ph = 0.0;
@@ -169,12 +141,13 @@ export function flamingoMaterials(timeU) {
         q = vec3(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
         return q + vec3(0.0, 0.93, -0.22);
       }`,
-    normalBegin: '{ float a; vec3 pp = flNeck(position, a); float c = cos(a), s = sin(a); objectNormal = vec3(objectNormal.x, objectNormal.y * c - objectNormal.z * s, objectNormal.y * s + objectNormal.z * c); }',
-    vertexBegin: '{ float a; transformed = flNeck(transformed, a); }',
+    nBegin: '{ float a; vec3 pp = flNeck(position, a); float c = cos(a), s = sin(a); objectNormal = vec3(objectNormal.x, objectNormal.y * c - objectNormal.z * s, objectNormal.y * s + objectNormal.z * c); }',
+    vBegin: '{ float a; transformed = flNeck(transformed, a); }',
   });
-  const flying = patchProp(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }), {
+  const flying = prop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }), {
+    through: 0.45,
     uniforms: { uTime: timeU },
-    vertexPars: /* glsl */`
+    vPars: /* glsl */`
       attribute float aSpan; attribute float aPhase; uniform float uTime;
       vec3 flFlap(vec3 p, inout vec3 n){
         float ph = uTime * 15.0 + aPhase * 6.2831;
@@ -192,8 +165,8 @@ export function flamingoMaterials(timeU) {
         p.y -= sin(ph) * 0.035;
         return p;
       }`,
-    normalBegin: '{ vec3 pp = position; pp = flFlap(pp, objectNormal); }',
-    vertexBegin: '{ vec3 nn = vec3(0.0, 1.0, 0.0); transformed = flFlap(transformed, nn); }',
+    nBegin: '{ vec3 pp = position; pp = flFlap(pp, objectNormal); }',
+    vBegin: '{ vec3 nn = vec3(0.0, 1.0, 0.0); transformed = flFlap(transformed, nn); }',
   });
   return { standing, flying };
 }
