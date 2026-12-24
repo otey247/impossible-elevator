@@ -19,7 +19,7 @@ lines = {
  "13e": "Returning you to the lobby. Thank you for riding with Halcyon.",
  "phone": "Halcyon Lift Company. All of our operators are on another floor. Please hold.",
 }
-out = "/home/claude/elevator/voice_raw"; os.makedirs(out, exist_ok=True)
+out = "scratch/voice_raw"; os.makedirs(out, exist_ok=True)
 for key, text in lines.items():
     s, sr = k.create(text, voice=V, speed=0.92, lang="en-us")
     s = np.concatenate([np.zeros(int(sr*0.05)), s, np.zeros(int(sr*0.25))])

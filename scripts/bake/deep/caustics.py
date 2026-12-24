@@ -1,5 +1,5 @@
 """Light patterns for The Deep, one tile: R sharp caustic net, G broad shafts, B soft cloudy noise.
-   PYTHONPATH=/tmp/bpyenv python3 scripts/bake/deep/caustics.py [out.webp]"""
+   python3 scripts/bake/deep/caustics.py [out.webp]"""
 import sys, numpy as np
 from scipy.ndimage import gaussian_filter
 from PIL import Image

@@ -1,7 +1,7 @@
 """
 Hull shielding and deck plate, as height fields: normals in red and green, tone in blue.
 
-    PYTHONPATH=/tmp/bpyenv python3 scripts/bake/orbit/plates.py
+    python3 scripts/bake/orbit/plates.py
 """
 import os, sys
 import numpy as np

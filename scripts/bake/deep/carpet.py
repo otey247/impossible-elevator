@@ -1,5 +1,5 @@
 """A tile of living reef seen from straight above: thousands of small colonies, sponges and crusts grown over rock.
-   PYTHONPATH=/tmp/bpyenv python3 scripts/bake/deep/carpet.py  (after corals.py)
+   python3 scripts/bake/deep/carpet.py  (after corals.py)
    -> src/assets/deep/reef.webp (albedo), reef_n.webp (RG normal, B hollows)"""
 import os, sys, pickle, math, numpy as np
 sys.path.insert(0, os.path.dirname(__file__))

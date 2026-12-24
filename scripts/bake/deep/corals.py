@@ -1,5 +1,5 @@
 """The reef builders of The Deep, grown by rule. Masks: R = growing tip or rim, G = part variation, B = polyps / hollow.
-   PYTHONPATH=/tmp/bpyenv python3 scripts/bake/deep/corals.py  ->  scratch/corals.pkl (packed by pack.py)"""
+   python3 scripts/bake/deep/corals.py  ->  scratch/corals.pkl (packed by pack.py)"""
 import os, sys, pickle, numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
 from geo import *

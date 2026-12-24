@@ -5,7 +5,7 @@ kept as three concentric matte layers: each stores how much moonlight, open-sky 
 light every spot sends back (R, G, B), its coverage (A), and a coarse table of distances.
 World axes: x right, y up, -z ahead of the gate; in Blender X = x, Y = -z, Z = y.
 
-  PYTHONPATH=/tmp/bpyenv python3 mountains_render.py <scratch dir> <asset dir> [scale] [layer,layer]
+  python3 mountains_render.py <scratch dir> <asset dir> [scale] [layer,layer]
 Naming layers renders only those and keeps the others from the last run.
 """
 import bpy, sys, os, json, math, numpy as np

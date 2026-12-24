@@ -1,5 +1,5 @@
 """A square linen cloth dropped over a round table, simulated in Blender.
-PYTHONPATH=/tmp/bpyenv python3 cloth.py <cloth.bin>   -> (N+1)^2 int16 xyz (y up, metres / 32767), row by row"""
+python3 cloth.py <cloth.bin>   -> (N+1)^2 int16 xyz (y up, metres / 32767), row by row"""
 import math
 import sys
 import numpy as np

@@ -1,5 +1,5 @@
 """A fallen metope: two dolphins and a trident over a running wave, 2 m wide, broken at one corner.
-   PYTHONPATH=/tmp/bpyenv python3 scripts/bake/deep/relief.py  ->  scratch/stone.pkl (front toward +z)"""
+   python3 scripts/bake/deep/relief.py  ->  scratch/stone.pkl (front toward +z)"""
 import os, sys, pickle, numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
 from geo import *

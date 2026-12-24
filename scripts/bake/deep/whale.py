@@ -1,5 +1,5 @@
 """A humpback whale, 17 m, nose at +x: lofted body, knobbled flippers, serrated flukes, and its skin.
-   PYTHONPATH=/tmp/bpyenv python3 scripts/bake/deep/whale.py  ->  scratch/whale.pkl, src/assets/deep/whale.webp, whale_n.webp
+   python3 scripts/bake/deep/whale.py  ->  scratch/whale.pkl, src/assets/deep/whale.webp, whale_n.webp
 Skin atlas 1024x640: body half (left and right share it, back at the top edge, belly below) in the upper 384 rows,
 then flipper top | flipper underside, fluke top | fluke underside, 512x128 each. Mesh masks: R fin weight, G side, B fluke."""
 import os, sys, pickle, numpy as np

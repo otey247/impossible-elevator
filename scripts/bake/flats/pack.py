@@ -1,5 +1,5 @@
 """Turns the renders of sky.cpp into the files the floor ships.
-PYTHONPATH=/tmp/bpyenv python3 pack.py <renderDir> <W> <H> <assetDir>
+python3 pack.py <renderDir> <W> <H> <assetDir>
 clouds.webp   cloud light, already weighted by cover; stored as log2(1 + 24 c) / LOG_MAX
 cover.webp    how much of the sky behind is hidden
 light.webp    red: sunlight left in the low haze (shafts); green: glow of a flash inside the far storm;

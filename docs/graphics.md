@@ -73,6 +73,15 @@ The script also reports shader errors, draw calls and triangles.
 
 Models, textures and skies in `src/assets/` were made for this project by the scripts in `scripts/bake/`, using Python, Blender as a Python module, and C++ for the clouds. The page loads nothing at run time.
 
+The finished assets are in the repository, so you only need these tools to change one:
+
+```bash
+python3 -m pip install numpy scipy pillow bpy                # bpy needs the Python version it was built for
+npm install --no-save three-globe globe.gl                   # Earth and Moon source maps
+```
+
+Run a script from the repository root. The comment at the top says what it writes. Intermediate files go to `scratch/`, which Git ignores.
+
 One set starts from outside data. The Earth and Moon on floor 12 use NASA maps in the public domain (Blue Marble, Black Marble, clouds, topography and the lunar surface). They were taken from the example files of [three-globe](https://github.com/vasturiano/three-globe) and [globe.gl](https://github.com/vasturiano/globe.gl), then resampled and sharpened by `scripts/bake/orbit/`.
 
 The doorways on floor 13 use small pictures of the other floors in `src/assets/finale/doors.webp`, captured with `scripts/look.mjs`.

@@ -1,5 +1,5 @@
 """High ice clouds and the Milky Way of floor 9.
-PYTHONPATH=/tmp/bpyenv python3 high.py <assetDir> [preview.png]
+python3 high.py <assetDir> [preview.png]
 cirrus.webp, alto.webp: tiling 1536 maps of thickness. milky.webp: the band, unrolled."""
 import sys
 import numpy as np

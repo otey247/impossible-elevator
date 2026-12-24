@@ -1,5 +1,5 @@
 """Sand and stone for The Deep. Each tile holds its normal in RG and a shade map in B; colour is given in the shader.
-   PYTHONPATH=/tmp/bpyenv python3 scripts/bake/deep/ground.py  ->  src/assets/deep/sand.webp, stone.webp"""
+   python3 scripts/bake/deep/ground.py  ->  src/assets/deep/sand.webp, stone.webp"""
 import numpy as np
 from scipy.ndimage import gaussian_filter
 from scipy.spatial import cKDTree

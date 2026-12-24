@@ -7,7 +7,7 @@ each map is resampled into the frame of the ground track and sharpened two octav
 every small patch looks for the terrain (or cloud) elsewhere on the planet that looks the same one
 octave coarser, and borrows its fine structure.
 
-    PYTHONPATH=/tmp/bpyenv python3 scripts/bake/orbit/earth.py <day|relief|lights|clouds|all>
+    python3 scripts/bake/orbit/earth.py <day|relief|lights|clouds|all>
 """
 import os, sys
 import numpy as np
@@ -19,10 +19,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from places import CITIES, LAKES, CANAL, ISLANDS, GULFS
 
 Image.MAX_IMAGE_PIXELS = None
-SRC = os.environ.get('EARTH_SRC', '/tmp/npm/node_modules/three-globe/example')
+SRC = os.environ.get('EARTH_SRC', 'node_modules/three-globe/example')
 HERE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(HERE, '../../../src/assets/orbit')
-TMP = os.environ.get('BAKE_TMP', '/tmp/w/orbit/scratch/bake')
+TMP = os.environ.get('BAKE_TMP', 'scratch/orbit')
 os.makedirs(OUT, exist_ok=True); os.makedirs(TMP, exist_ok=True)
 
 DEG = np.pi / 180

@@ -1,6 +1,6 @@
 """Icebergs out in the fjord, path-traced with light travelling through the ice, one small picture each.
 
-  PYTHONPATH=/tmp/bpyenv python3 bergs.py <scratch> <assets> [pixels per degree] [names]
+  python3 bergs.py <scratch> <assets> [pixels per degree] [names]
 Writes bergs.npz: per berg the moonlit colour, the sky-lit colour and the coverage, seen from the gate.
 """
 import bpy, sys, os, math, json, subprocess, numpy as np

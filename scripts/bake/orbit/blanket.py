@@ -3,7 +3,7 @@ Thermal blankets. Quilted white fabric is simulated as cloth: four panels, each 
 the frame it is sewn to, buckle against their seams and buttons. Foil is creased by folding a sheet
 again and again. Normals in red and green, cavities in blue.
 
-    PYTHONPATH=/tmp/bpyenv python3 scripts/bake/orbit/blanket.py <quilt|foil>
+    python3 scripts/bake/orbit/blanket.py <quilt|foil>
 """
 import os, sys
 import numpy as np

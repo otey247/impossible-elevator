@@ -8,10 +8,8 @@ stencil-buffer portal, so the view out of the cab is spatially continuous with y
 player can walk out, explore, and walk back in. **Production value is paramount**: these are
 the jaw-dropping moments of the experience. Treat each floor like a shipped AAA vignette.
 
-Project root: `/home/claude/elevator` (Vite). A dev server is already running at
-`http://127.0.0.1:5173/` with hot reload. Do not start another one; do not run `npm install`
-(everything needed is installed). Do not edit files outside the ones assigned to you, except
-you may ADD new files under `src/floors/<yourfloor>/` if you want to split code.
+Run `npm run dev` for a server with hot reload. Keep the code of a floor in its own module, and split
+larger floors into files under `src/floors/<yourfloor>/`.
 
 ## The floor module contract
 

@@ -76,7 +76,8 @@ const checks = {
     await p.keyboard.press('h');
     await p.keyboard.press('Escape');
     assert.equal(await p.locator('#menu').isVisible(), false);
-    assert.equal(await focused(p), 'gl');
+    // the browser reports the close, which hands focus back, a moment after the dialog hides
+    await p.waitForFunction(() => document.activeElement?.id === 'gl', null, { timeout: 5000 });
     return p;
   },
 

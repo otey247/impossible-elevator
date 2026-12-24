@@ -2,7 +2,7 @@
 
 Every atlas is a sheet of modelled plants laid flat in the XY plane (1 unit = 1 m) and rendered from
 straight above, so colour, alpha, normal, thickness and height line up exactly.
-Run with: PYTHONPATH=/tmp/bpyenv nice python3 scripts/bake/forest_<name>.py
+Run with: nice python3 scripts/bake/forest_<name>.py
 """
 import os, math, tempfile
 import numpy as np

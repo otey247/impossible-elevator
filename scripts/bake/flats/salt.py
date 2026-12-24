@@ -1,5 +1,5 @@
 """Salt crust of floor 9: a tiling height map (10 m, 2048 px) of polygons with raised, crumbling ridges.
-PYTHONPATH=/tmp/bpyenv python3 salt.py <out.webp>"""
+python3 salt.py <out.webp>"""
 import sys
 import numpy as np
 from scipy.spatial import cKDTree

@@ -1,6 +1,6 @@
 """Bakes lantern light and open-sky light into the ship and the snow round her, and packs both.
 
-  PYTHONPATH=/tmp/bpyenv python3 ship_bake.py <scratch> <assets> [preview]
+  python3 ship_bake.py <scratch> <assets> [preview]
 Writes ship.bin (geometry, light per point, rigging, icicles) and shiplight.webp (R lantern light, G sky).
 """
 import bpy, sys, os, json, math, subprocess, zlib, numpy as np

@@ -1,7 +1,7 @@
 """Fine living patterns for The Deep.
    lace.webp   1024x640 mask: two sea fans grown by space colonisation, and a feather-star arm along the bottom
    detail.webp 512x512 tile: R polyps, G brain-coral meanders, B fur
-   PYTHONPATH=/tmp/bpyenv python3 scripts/bake/deep/lace.py"""
+   python3 scripts/bake/deep/lace.py"""
 import numpy as np
 from scipy.ndimage import gaussian_filter
 from scipy.spatial import cKDTree

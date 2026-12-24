@@ -2,7 +2,7 @@
 The Milky Way as a panorama in galactic coordinates (centre of the galaxy in the middle of the image):
 star clouds, the bulge, the dark rift of dust, a few nebulae and the Magellanic Clouds.
 
-    PYTHONPATH=/tmp/bpyenv python3 scripts/bake/orbit/milky.py
+    python3 scripts/bake/orbit/milky.py
 """
 import os, sys
 import numpy as np

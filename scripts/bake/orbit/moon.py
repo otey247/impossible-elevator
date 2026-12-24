@@ -4,7 +4,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import earth as e
 from PIL import Image
-src = np.asarray(Image.open('/tmp/npm/node_modules/globe.gl/example/moon-landing-sites/lunar_surface.jpg').convert('L').resize((2048, 1024), Image.LANCZOS)).astype(np.float32) / 255
+src = np.asarray(Image.open('node_modules/globe.gl/example/moon-landing-sites/lunar_surface.jpg').convert('L').resize((2048, 1024), Image.LANCZOS)).astype(np.float32) / 255
 n = 256
 y, x = np.mgrid[0:n, 0:n]; x, y = (x + 0.5) / n * 2 - 1, 1 - (y + 0.5) / n * 2
 r = np.hypot(x, y); s = np.where(r > 1, 1 / np.maximum(r, 1e-6), 1); x, y = x * s, y * s

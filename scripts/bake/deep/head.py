@@ -1,5 +1,5 @@
 """The head of the temple's sea god, sculpted from signed distances: brow, lids, lips, snail curls, a wreath band.
-   PYTHONPATH=/tmp/bpyenv python3 scripts/bake/deep/head.py [voxel]  ->  scratch/head.pkl
+   python3 scripts/bake/deep/head.py [voxel]  ->  scratch/head.pkl
 Worked in head heights (chin to crown = 1), face toward +z, then scaled, tilted and half buried."""
 import os, sys, pickle, numpy as np
 sys.path.insert(0, os.path.dirname(__file__))
