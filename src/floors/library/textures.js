@@ -198,28 +198,25 @@ export function rugTexture(seed = 7) {
   return t;
 }
 
-/** Carved fascia/frieze: dark walnut with gold-leaf inscriptions in the 25 orthographic symbols. */
-export function friezeTexture(src, seed = 9) {
+/** Carved fascia/frieze: dark walnut with a gold-leaf inscription. */
+export function friezeTexture(src) {
   const W = 2048, Hh = 128;
-  const rnd = mulberry32(seed);
   const wal = walnutVariant(src, { shade: 0.62 });
   const c = cv(W, Hh), x = c.getContext('2d');
   for (let i = 0; i < W; i += 256) x.drawImage(wal.canvas, i, 0, 256, Hh);
   x.fillStyle = 'rgba(0,0,0,0.35)'; x.fillRect(0, 0, W, 10); x.fillRect(0, Hh - 12, W, 12);
   x.fillStyle = '#b8893a'; x.fillRect(0, 12, W, 3); x.fillRect(0, Hh - 16, W, 3);
-  const letters = 'abcdefghijlmnopqrstuvxz';
-  let line = 'dhcmrlchtdj ';
-  while (line.length < 160) {
-    const n = 2 + Math.floor(rnd() * 8);
-    for (let k = 0; k < n; k++) line += letters[Math.floor(rnd() * letters.length)];
-    line += rnd() < 0.1 ? ', ' : rnd() < 0.08 ? '. ' : ' ';
-  }
+  // the strip repeats round the shaft, so the words close on themselves
+  const line = 'Every book ever written \u00b7 Every book not yet written \u00b7 And every book that never will be \u00b7 ';
   x.font = `italic 600 54px ${SERIF}`;
   x.textBaseline = 'middle';
+  x.save();
+  x.scale(W / x.measureText(line).width, 1);
   x.fillStyle = 'rgba(20,10,4,0.8)';
-  x.fillText(line, 6, Hh / 2 + 3);
+  x.fillText(line, 2, Hh / 2 + 3);
   x.fillStyle = '#d9a94e';
-  x.fillText(line, 4, Hh / 2);
+  x.fillText(line, 0, Hh / 2);
+  x.restore();
   return tex(c);
 }
 

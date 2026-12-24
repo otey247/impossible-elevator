@@ -25,6 +25,7 @@ export const T30 = Math.tan(Math.PI / 6);
 export const ROWS = 7;
 export const ROWH = (3.32 - 0.12) / ROWS;
 export const BOARDS = Array.from({ length: ROWS + 1 }, (_, i) => 0.12 + i * ROWH);
+const STRIP_Y = 3.26;
 export const PW = 0.3;       // pilaster half-width along a side
 export const DOOR44 = { x: -HW / 2, z: HZM, w: 1.7, h: 2.6 };
 export const ARCH = { w: 1.4, h: 2.5 };
@@ -150,7 +151,7 @@ export function buildGalleryLevel(M, { A, S0, PB, BAL }) {
     {
       const h = AI * T30;
       const pts = [V3(-h, -0.5, AI), V3(h, -0.5, AI), V3(h, 0, AI), V3(-h, 0, AI)].map(tr);
-      const u0 = i * (2 * h) / 7.2, u1 = u0 + (2 * h) / 7.2;
+      const u0 = i / 2, u1 = u0 + 0.5; // the inscription runs three times round the shaft
       A.add(M.frieze, quad(pts, [[u1, 0], [u0, 0], [u0, 1], [u1, 1]], inward));
     }
     // ceiling
@@ -228,6 +229,11 @@ export function shelfRun(M, batch, proxyBatch, R, s0, s1, { proxy = true } = {})
   batch.add(M.walnut, wbox(L, 0.12, 0.04, cx, 0.06, AF + 0.02), R);
   batch.add(M.walnut, wbox(L + 0.04, 0.26, SD + 0.06, cx, 3.47, zc - 0.03), R);
   batch.add(M.walnut, wbox(L + 0.06, 0.05, SD + 0.1, cx, 3.335, zc - 0.05), R);
+  // the strip lamp that washes the spines, held out from the cornice on brass arms
+  batch.add(M.brass, box(L - 0.16, 0.05, 0.1, cx, STRIP_Y + 0.045, AF - 0.55), R);
+  batch.add(M.brass, box(L - 0.16, 0.07, 0.012, cx, STRIP_Y + 0.01, AF - 0.605), R);
+  batch.add(M.strip, box(L - 0.2, 0.022, 0.055, cx, STRIP_Y + 0.012, AF - 0.555), R);
+  for (let k = 0; k <= nb; k += Math.max(1, Math.floor(nb / 3))) batch.add(M.brass, box(0.018, 0.018, 0.5, s0 + Math.min(L - 0.12, Math.max(0.12, k * bw)), STRIP_Y + 0.07, AF - 0.3), R);
   // brass ladder rail on brackets
   batch.add(M.brass, new THREE.CylinderGeometry(0.014, 0.014, L, 8).rotateZ(Math.PI / 2).translate(cx, 3.06, AF - 0.075), R);
   for (let k = 0; k <= nb; k += 2) batch.add(M.brass, box(0.02, 0.02, 0.09, s0 + k * bw, 3.06, AF - 0.035), R);

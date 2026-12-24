@@ -157,7 +157,7 @@ export function flatsWater({ salt, ambient, side, quality, lamps }) {
         vec3 wet = crust * mix(vec3(0.46, 0.56, 0.68), vec3(0.85), smoothstep(level - 0.4, level, h));
         vec3 col = mix(wet, mirror, F) + sunPath * (1.0 - 0.6 * dry);
         col = mix(col, crust * 1.12 + mirror * 0.06 + sunPath * 0.25, dry * near);
-        gl_FragColor = vec4(flLook(col) + props.rgb * 0.93 * F * (1.0 - dry), 1.0); // what stands in the water already has its look
+        gl_FragColor = vec4(col + props.rgb * 0.93 * F * (1.0 - dry), 1.0);
       }`,
     fog: false,
   });

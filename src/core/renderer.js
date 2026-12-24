@@ -1,8 +1,6 @@
 import * as THREE from 'three';
 import { createIdMaterial } from './post.js';
 
-export { PostFX } from './post.js';
-
 const _frustum = new THREE.Frustum();
 const _pm = new THREE.Matrix4();
 const _m = new THREE.Matrix4();
@@ -189,7 +187,8 @@ export class PortalRenderer {
     r.shadowMap.needsUpdate = false;
     if (this.recordIds) {
       // deeper worlds get higher ids, so the nearer world's stamp never replaces theirs
-      const id = level * 8 + Math.min(8, this.records.filter((x) => x.level === level).length + 1);
+      const deep = Math.min(level, 4); // ids run to 40; the far end of a hall of mirrors shares the last few
+      const id = deep * 8 + Math.min(8, this.records.filter((x) => Math.min(x.level, 4) === deep).length + 1);
       this.records.push({ id, level, world, matrixWorld: camera.matrixWorld.clone(), plane: new THREE.Vector4(...(viaPortal ? [...viaPortal.link.plane.normal, viaPortal.link.plane.constant] : [0, 0, 0, 0])) });
       this.clipPlane.copy(NOCLIP);
       this.idMat.stencilRef = level;

@@ -169,7 +169,6 @@ export function create(ctx) {
   world.onUpdate((dt, t, info) => {
     if (!doorwaySeen) reflectDoorway();
     SKY_U.uTime.value = timeU.time.value = t;
-    SKY_U.uStage.value += ((info.isCurrent ? 1 : 0) - SKY_U.uStage.value) * (1 - Math.exp(-dt * 2.5)); // in step with the renderer's exposure
     SKY_U.uDrift.value = 2.2 * Math.sin(t * (settings.calm ? 0.004 : 0.009));
     timeU.flicker.value = settings.calm ? 0.95 : 0.9 + 0.05 * Math.sin(t * 9.1) + 0.03 * Math.sin(t * 14.3 + 1.3) + 0.04 * Math.sin(t * 3.7);
     flame.intensity = 0.55 * timeU.flicker.value;

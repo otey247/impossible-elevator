@@ -43,7 +43,7 @@ function tube(pts, radius, seg = 24, radial = 8, closed = false) {
  */
 export function prop(mat, { color = '', pars = '', vPars = '', vBegin = '', nBegin = '', through = 0, uniforms = {}, noise = false } = {}) {
   mat.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, { uGrad: SKY_U.uGrad, uStage: SKY_U.uStage }, uniforms);
+    Object.assign(s.uniforms, { uGrad: SKY_U.uGrad }, uniforms);
     s.vertexShader = s.vertexShader
       .replace('#include <common>', `#include <common>\nvarying vec3 vLP; varying vec3 vWorld;\n${vPars}`)
       .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>\n${nBegin}`)
@@ -56,7 +56,7 @@ export function prop(mat, { color = '', pars = '', vPars = '', vBegin = '', nBeg
         ${through ? `{ vec3 wn = inverseTransformDirection(normal, viewMatrix); totalEmissiveRadiance += diffuseColor.rgb * vec3(1.5, 0.50, 0.17) * ${through.toFixed(2)} * smoothstep(0.15, -0.9, dot(wn, vec3(FL_SUNXZ.x, 0.02, FL_SUNXZ.y))); }` : ''}`)
       .replace('#include <opaque_fragment>', `#include <opaque_fragment>
         { vec3 toP = vWorld - cameraPosition; float d = length(toP); vec3 dir = toP / d; dir.y = 0.008 + abs(dir.y);
-          gl_FragColor.rgb = flLook(mix(gl_FragColor.rgb, flGradient(normalize(dir)), (1.0 - exp(-d * 0.0011)) * gl_FragColor.a)); }`);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, flGradient(normalize(dir)), (1.0 - exp(-d * 0.0011)) * gl_FragColor.a); }`);
   };
   const key = 'flats' + JSON.stringify([color, pars, vPars, vBegin, nBegin, through, noise]);
   mat.customProgramCacheKey = () => key;
@@ -247,12 +247,12 @@ export function telegraphLine({ from, az, count, gap }) {
   });
   // a wire is far thinner than a pixel: draw one pixel and thin out its weight instead
   const wire = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(wires, 3)), clipShader({
-    uniforms: { uGrad: SKY_U.uGrad, uStage: SKY_U.uStage },
+    uniforms: { uGrad: SKY_U.uGrad },
     vertexShader: `varying vec3 vP; varying float vW; void main() { vP = position; vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
       // @clip
       vW = min(1.0, 16.0 / -mvPosition.z); gl_Position = projectionMatrix * mvPosition; }`,
     fragmentShader: `varying vec3 vP; varying float vW; ${GRADIENT_GLSL}
-      void main() { vec3 d = normalize(vP - cameraPosition); gl_FragColor = vec4(flLook(mix(vec3(0.02, 0.014, 0.018), flGradient(vec3(d.x, 0.02, d.z)), 0.18 + 0.12 * max(dot(d.xz, FL_SUNXZ), 0.0))), vW * 0.85); }`,
+      void main() { vec3 d = normalize(vP - cameraPosition); gl_FragColor = vec4(mix(vec3(0.02, 0.014, 0.018), flGradient(vec3(d.x, 0.02, d.z)), 0.18 + 0.12 * max(dot(d.xz, FL_SUNXZ), 0.0)), vW * 0.85); }`,
     transparent: true, depthWrite: false,
   }));
   wire.name = 'wires'; wire.renderOrder = 11;

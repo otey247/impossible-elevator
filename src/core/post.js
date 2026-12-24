@@ -22,7 +22,7 @@ const AUX_DECL = `${OUT_DECL}\nlayout(location = 1) out highp vec4 pc_aux;`;
 const AUX_MAIN = /* glsl */`
 void main() {
   sceneMain();
-  #if defined(OPAQUE) || defined(ALPHA_TO_COVERAGE)
+  #if defined(OPAQUE) || defined(ALPHA_TO_COVERAGE) || defined(DISTANCE_ONLY)
     // view distance split over two half floats: 10 leading bits, then the remainder
     float auxZ = ${(NEAR * FAR).toFixed(4)} / (${FAR.toFixed(1)} - gl_FragCoord.z * ${(FAR - NEAR).toFixed(2)});
     float auxStep = exp2(floor(log2(max(auxZ, 1e-3))) - 9.0);
@@ -35,6 +35,9 @@ void main() {
 
 /** Call once, before anything is drawn. */
 export function installDistanceOutput(renderer) {
+  // cutouts drawn with alpha-to-coverage would soften the doorway clip using a screen derivative that is
+  // zero on surfaces parallel to the door, and vanish: clip them exactly, like everything else
+  THREE.ShaderChunk.clipping_planes_fragment = THREE.ShaderChunk.clipping_planes_fragment.replace('#ifdef ALPHA_TO_COVERAGE', '#if 0');
   const gl = renderer.getContext();
   const shaderSource = gl.shaderSource.bind(gl);
   gl.shaderSource = (shader, src) => {
@@ -43,6 +46,29 @@ export function installDistanceOutput(renderer) {
     }
     shaderSource(shader, src);
   };
+}
+
+/** A mesh that leaves the picture alone but gives its pixels a distance: for a see-through surface that should count as solid. */
+export function distanceOnly(geometry) {
+  const m = new THREE.Mesh(geometry, new THREE.ShaderMaterial({
+    defines: { DISTANCE_ONLY: '' }, clipping: true, transparent: true, depthWrite: false,
+    vertexShader: /* glsl */`
+      #include <clipping_planes_pars_vertex>
+      void main() {
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        #include <clipping_planes_vertex>
+        gl_Position = projectionMatrix * mvPosition;
+      }`,
+    // blending works per target: alpha 0 keeps the colour that is there, alpha 1 replaces the distance
+    fragmentShader: /* glsl */`
+      #include <clipping_planes_pars_fragment>
+      void main() {
+        #include <clipping_planes_fragment>
+        gl_FragColor = vec4(0.0);
+      }`,
+  }));
+  m.name = 'distance-only';
+  return m;
 }
 
 /** Writes a world id over the pixels at a stencil level. MAX blending leaves colour and distance alone. */
@@ -70,7 +96,10 @@ const AUX = /* glsl */`
   vec3 viewPos(vec2 uv, float z) { return vec3((uv * 2.0 - 1.0) * uProj * z, -z); }
   float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }`;
 
-const pass = (o) => new THREE.ShaderMaterial({ depthTest: false, depthWrite: false, toneMapped: false, blending: THREE.NoBlending, vertexShader: VERT, ...o });
+/** Ids run to 8 per level of recursion (see PortalRenderer); 0 is "unknown" and takes the visitor's own world. */
+const WORLDS = 41; // view ids, 0 to 40 (see renderer.js)
+
+const pass = (o) => new THREE.ShaderMaterial({ defines: { WORLDS }, depthTest: false, depthWrite: false, toneMapped: false, blending: THREE.NoBlending, vertexShader: VERT, ...o });
 
 /* ---------- half-size distance: the nearest of each small block, so edges stay on one surface ---------- */
 
@@ -217,10 +246,10 @@ function volumeMaterial(v, steps) {
 const compositeMaterial = () => pass({
   uniforms: {
     tColor: { value: null }, tAo: { value: null }, tVol: { value: null }, tHalf: { value: null }, tAux: { value: null }, uAuxSize: { value: new THREE.Vector2() }, uProj: { value: new THREE.Vector2() },
-    uHalf: { value: new THREE.Vector2() }, uAo: { value: 1 }, uUseAo: { value: 1 }, uUseVol: { value: 0 },
+    uHalf: { value: new THREE.Vector2() }, uLook: { value: null }, uUseAo: { value: 1 }, uUseVol: { value: 0 },
   },
   fragmentShader: /* glsl */`
-    varying vec2 vUv; uniform sampler2D tColor, tAo, tVol, tHalf; uniform vec2 uHalf; uniform float uAo, uUseAo, uUseVol;
+    varying vec2 vUv; uniform sampler2D tColor, tAo, tVol, tHalf; uniform vec2 uHalf; uniform float uUseAo, uUseVol; uniform vec4 uLook[WORLDS];
     ${AUX}
     void main() {
       vec3 col = max(texture2D(tColor, vUv).rgb, 0.0);
@@ -242,7 +271,7 @@ const compositeMaterial = () => pass({
         // an edge pixel holds a blend of two surfaces, and its distance is the same blend: mix their light to suit
         if (match < 0.05 && uUseVol > 0.0) { vol = mix(vn, vf, clamp((z - zn) / max(zf - zn, 1e-3), 0.0, 1.0)); w = 1.0; ao = 1.0; }
         if (uUseAo > 0.0) {
-          ao = mix(1.0, ao / w, uAo);
+          ao = mix(1.0, ao / w, uLook[int(aux(vUv).z + 0.5)].w);
           float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
           ao = mix(ao, 1.0, smoothstep(0.8, 3.0, lum)); // lamps and hot highlights are not in shade
           // light bounces around in bright, colourful corners instead of going grey
@@ -293,11 +322,13 @@ const upMaterial = () => pass({
 
 const gradeMaterial = () => pass({
   uniforms: {
-    tColor: { value: null }, tBloom: { value: null }, uBloom: { value: 0.3 }, uExposure: { value: 1 },
-    uContrast: { value: 1 }, uSaturation: { value: 1 }, uShadows: { value: new THREE.Color(1, 1, 1) }, uHighlights: { value: new THREE.Color(1, 1, 1) },
+    tColor: { value: null }, tBloom: { value: null }, uBloom: { value: 0.3 }, tAux: { value: null }, uAuxSize: { value: new THREE.Vector2() }, uProj: { value: new THREE.Vector2() },
+    uLook: { value: null }, uShadows: { value: null }, uHighlights: { value: null }, uUseIds: { value: 1 },
   },
   fragmentShader: /* glsl */`
-    varying vec2 vUv; uniform sampler2D tColor, tBloom; uniform float uBloom, uExposure, uContrast, uSaturation; uniform vec3 uShadows, uHighlights;
+    varying vec2 vUv; uniform sampler2D tColor, tBloom; uniform float uBloom, uUseIds;
+    uniform vec4 uLook[WORLDS]; uniform vec3 uShadows[WORLDS], uHighlights[WORLDS]; // exposure, contrast, saturation, contact shading
+    ${AUX}
     vec3 aces(vec3 c) {
       const mat3 I = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
       const mat3 O = mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602);
@@ -306,14 +337,17 @@ const gradeMaterial = () => pass({
       return clamp(O * c, 0.0, 1.0);
     }
     void main() {
-      vec3 col = (texture2D(tColor, vUv).rgb + texture2D(tBloom, vUv).rgb * uBloom) * uExposure;
+      // each world keeps its own look, even seen through a doorway, so stepping through changes nothing
+      int id = uUseIds > 0.5 ? int(aux(vUv).z + 0.5) : 0;
+      vec4 look = uLook[id];
+      vec3 col = (texture2D(tColor, vUv).rgb + texture2D(tBloom, vUv).rgb * uBloom) * look.x;
       // grade in stops around middle grey, so contrast never crushes or clips on its own
-      vec3 stops = (log2(max(col, 1e-5)) - log2(0.18)) * uContrast;
+      vec3 stops = (log2(max(col, 1e-5)) - log2(0.18)) * look.y;
       col = 0.18 * exp2(stops);
       float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = max(mix(vec3(lum), col, uSaturation), 0.0);
+      col = max(mix(vec3(lum), col, look.z), 0.0);
       float hi = smoothstep(-3.0, 2.5, log2(max(lum, 1e-5) / 0.18));
-      col *= mix(uShadows, uHighlights, hi);
+      col *= mix(uShadows[id], uHighlights[id], hi);
       col = aces(col);
       col = mix(col * 12.92, 1.055 * pow(max(col, 0.0), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, col));
       gl_FragColor = vec4(col, dot(col, vec3(0.299, 0.587, 0.114)));
@@ -387,6 +421,7 @@ const finishMaterial = () => pass({
 export const QUALITY = {
   high: { samples: 4, distance: true, ao: [2, 5], volume: 1, half: 0.5 },
   medium: { samples: 4, distance: true, ao: [1, 5], volume: 0.6, half: 0.4 },
+  light: { samples: 2, distance: true, ao: null, volume: 0.4, half: 0.33 }, // stepped down to while running (see main.js)
   low: { samples: 2, distance: false, ao: null, volume: 0, half: 0.5 },
 };
 
@@ -409,9 +444,10 @@ export class PostFX {
     this.volumes = new Map();
     this.bloomTarget = { strength: 0.38, radius: 0.55, threshold: 1.0 };
     this.bloom = { ...this.bloomTarget };
-    /** Look of the world the visitor is in: contrast, saturation, tint of the dark and bright ends, contact shading. */
-    this.gradeTarget = {};
-    this.grade = { contrast: 1, saturation: 1, ao: 1, aoRadius: 0.9, shadows: new THREE.Color(1, 1, 1), highlights: new THREE.Color(1, 1, 1) };
+    this.aoRadius = 0.9;
+    this.look = Array.from({ length: WORLDS }, () => new THREE.Vector4(1, 1, 1, 1));
+    this.shadows = Array.from({ length: WORLDS }, () => new THREE.Color(1, 1, 1));
+    this.highlights = Array.from({ length: WORLDS }, () => new THREE.Color(1, 1, 1));
     this.size = renderer.getDrawingBufferSize(new THREE.Vector2());
     this.setQuality(quality);
   }
@@ -492,19 +528,30 @@ export class PostFX {
     return true;
   }
 
-  _follow(dt) {
-    const k = 1 - Math.exp(-dt * 3), b = this.bloom, bt = this.bloomTarget, g = this.grade, gt = this.gradeTarget;
+  _follow(dt, world) {
+    const k = 1 - Math.exp(-dt * 3), b = this.bloom, bt = this.bloomTarget;
     for (const key of ['strength', 'radius', 'threshold']) b[key] += (bt[key] - b[key]) * k;
-    for (const [key, rest] of [['contrast', 1], ['saturation', 1], ['ao', 1], ['aoRadius', 0.9]]) g[key] += ((gt[key] ?? rest) - g[key]) * k;
-    g.shadows.lerp(gt.shadows ?? WHITE, k);
-    g.highlights.lerp(gt.highlights ?? WHITE, k);
+    this.aoRadius += ((world.grade?.aoRadius ?? 0.9) - this.aoRadius) * k;
+  }
+
+  /** The looks of this frame's worlds, by id. A world sets `exposure` and `grade` (contrast, saturation, shadows, highlights, ao). */
+  _looks(world) {
+    const put = (i, w) => {
+      const g = w.grade ?? {};
+      this.look[i].set(w.exposure, g.contrast ?? 1, g.saturation ?? 1, g.ao ?? 1);
+      this.shadows[i].copy(g.shadows ?? WHITE);
+      this.highlights[i].copy(g.highlights ?? WHITE);
+    };
+    for (let i = 0; i < WORLDS; i++) put(i, world);
+    for (const r of this.portals.records) put(r.id, r.world);
   }
 
   render(dt, t) {
-    this._follow(dt);
     const r = this.renderer, { world, camera } = this.getView(), autoClear = r.autoClear;
+    this._follow(dt, world);
     r.setRenderTarget(this.scene);
     this.portals.render(world, camera);
+    this._looks(world);
     r.autoClear = false;
 
     // contact shading and volumetric light, at reduced size
@@ -515,19 +562,20 @@ export class PostFX {
       this._draw(this.shrink, this.near);
       c.tHalf.value = this.near.texture;
       this._aux(this.blur, camera).uTexel.value.set(1 / this.half.x, 1 / this.half.y);
-      if (this.ao && this.grade.ao > 0.01) {
+      if (this.ao) {
         const u = this._aux(this.ao, camera);
-        u.uRadius.value = this.grade.aoRadius;
+        u.uRadius.value = this.aoRadius;
         u.uPixels.value = this.half.y / (2 * u.uProj.value.y);
         this._draw(this.ao, this.aoA);
         this.blur.uniforms.tMap.value = this.aoA.texture;
         this._draw(this.blur, this.aoB);
-        c.tAo.value = this.aoB.texture; c.uUseAo.value = 1; c.uAo.value = this.grade.ao;
+        c.tAo.value = this.aoB.texture; c.uUseAo.value = 1;
       }
       if (this._volumes(camera)) { c.tVol.value = this.volB.texture; c.uUseVol.value = 1; }
     }
     c.tColor.value = this.scene.textures[0];
     c.uHalf.value.copy(this.half);
+    c.uLook.value = this.look;
     this._draw(this.composite, this.lit);
 
     // bloom: halve repeatedly, then add each size back into the one above it
@@ -541,11 +589,10 @@ export class PostFX {
     u.uGain.value = 0.55 + this.bloom.radius * 0.5;
     for (let i = m.length - 1; i > 0; i--) { u.tMap.value = m[i].texture; u.uTexel.value.set(1 / m[i].width, 1 / m[i].height); this._draw(this.up, m[i - 1]); }
 
-    const g = this.gradeMat.uniforms;
-    g.tColor.value = this.lit.texture; g.tBloom.value = m[0].texture;
-    g.uBloom.value = this.bloom.strength; g.uExposure.value = r.toneMappingExposure;
-    g.uContrast.value = this.grade.contrast; g.uSaturation.value = this.grade.saturation;
-    g.uShadows.value.copy(this.grade.shadows); g.uHighlights.value.copy(this.grade.highlights);
+    const g = this._aux(this.gradeMat, camera, false);
+    g.tColor.value = this.lit.texture; g.tBloom.value = m[0].texture; g.uBloom.value = this.bloom.strength;
+    g.uUseIds.value = this.q.distance ? 1 : 0;
+    g.uLook.value = this.look; g.uShadows.value = this.shadows; g.uHighlights.value = this.highlights;
     this._draw(this.gradeMat, this.graded);
 
     this.uniforms.uTime.value = t;

@@ -63,7 +63,7 @@ export async function loadSky({ renderer, quality }) {
 
 export const SKY_U = {
   uGrad: { value: null }, uClouds: { value: null }, uCover: { value: null }, uLight: { value: null }, uCirrus: { value: null }, uAlto: { value: null }, uMilky: { value: null },
-  uTime: { value: 0 }, uStage: { value: 0 }, uDrift: { value: 0 }, uFlash: { value: 0 },
+  uTime: { value: 0 }, uDrift: { value: 0 }, uFlash: { value: 0 },
 };
 export function bindSky(a) {
   Object.assign(SKY_U.uGrad, { value: a.gradient }); SKY_U.uClouds.value = a.clouds; SKY_U.uCover.value = a.cover; SKY_U.uLight.value = a.light;
@@ -71,14 +71,9 @@ export function bindSky(a) {
 }
 
 const f = (x) => x.toFixed(6);
-/**
- * Clear sky by direction: enough for haze on distant things. flLook is this floor's own exposure and contrast,
- * put on by the materials while somebody looks in from another world, whose grade is not made for a sunset
- * (uStage 0), and left to the grade once they stand here (uStage 1).
- */
+/** Clear sky by direction: enough for haze on distant things. */
 export const GRADIENT_GLSL = /* glsl */`
-uniform sampler2D uGrad; uniform float uStage;
-vec3 flLook(vec3 c) { return 0.18 * pow(max(c, 0.0) * mix(0.80, 1.0, uStage) / 0.18, vec3(mix(1.20, 1.0, uStage))); }
+uniform sampler2D uGrad;
 const vec2 FL_SUNXZ = vec2(${f(Math.sin(SUN_AZ * D2R))}, ${f(-Math.cos(SUN_AZ * D2R))});
 vec3 flGradient(vec3 d) {
   vec2 h = normalize(d.xz + vec2(1e-6));
@@ -211,7 +206,7 @@ export function flatsSky() {
     fragmentShader: /* glsl */`
       varying vec3 vDir;
       ${SKY_GLSL}
-      void main() { gl_FragColor = vec4(flLook(flSky(normalize(vDir), 0.0, 1.0, 1.0)), 1.0); }`,
+      void main() { gl_FragColor = vec4(flSky(normalize(vDir), 0.0, 1.0, 1.0), 1.0); }`,
     side: THREE.BackSide, depthWrite: false, fog: false,
   });
   // just past the horizon is enough: the water covers the rest

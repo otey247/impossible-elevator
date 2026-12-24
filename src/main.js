@@ -1,9 +1,12 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { World } from './core/world.js';
 import { Portal } from './core/portal.js';
 import { PortalRenderer } from './core/renderer.js';
 import { PostFX, installDistanceOutput } from './core/post.js';
+import { installLightGrid, LightGrid, captureEnvironment } from './core/gi.js';
+import { loadBytes, loadTexture } from './core/assets.js';
+import cabLightUrl from './assets/cab/light.bin?url';
+import doorsUrl from './assets/finale/doors.webp?url';
 import { Player } from './core/player.js';
 import { AudioEngine } from './core/audio.js';
 import { Voice } from './core/voice.js';
@@ -45,16 +48,14 @@ canvas.addEventListener('webglcontextlost', () => showFailure({
   text: 'The browser closed its connection to the graphics hardware. This can happen when a device runs low on memory. Reload the page to start again.',
 }));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.0;
+renderer.toneMapping = THREE.NoToneMapping; // done in post.js
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.shadowMap.autoUpdate = false;
 renderer.info.autoReset = false; // count draw calls for the whole frame (all portal passes)
 installDistanceOutput(renderer);
-const maxPR = DEV.quality === 'low' ? 1 : Math.min(window.devicePixelRatio, 1.75);
-renderer.setPixelRatio(maxPR);
-renderer.setSize(window.innerWidth, window.innerHeight);
+installLightGrid();
+const MAX_PIXELS = 3.7e6; // about 2560 x 1440: a larger window is drawn at this size and scaled up
 
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.03, 6000);
 const portals = new PortalRenderer(renderer);
@@ -68,8 +69,14 @@ player.touchUI = hud;
 let view = { world: null, camera };
 const post = new PostFX(renderer, portals, () => view, DEV.quality === 'low' ? 'low' : DEV.quality === 'medium' || matchMedia('(pointer: coarse)').matches ? 'medium' : 'high');
 
+// what is given up, in order, when the graphics hardware can't keep up
+const STEPS = [{ scale: 1 }, { scale: 0.8 }, { scale: 0.7, quality: 'medium' }, { scale: 0.6, quality: 'light', depth: 2 }];
+let step = 0;
+
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
+  const most = DEV.quality === 'low' ? 1 : Math.min(window.devicePixelRatio, 1.75, Math.sqrt(MAX_PIXELS / (w * h)));
+  renderer.setPixelRatio(step ? Math.max(0.5, most * STEPS[step].scale) : most);
   camera.aspect = w / h;
   camera.fov = w / h < 0.8 ? 82 : 70;
   camera.updateProjectionMatrix();
@@ -77,6 +84,13 @@ function resize() {
   post.setSize(w, h, renderer.getPixelRatio());
 }
 window.addEventListener('resize', resize);
+
+function stepDown() {
+  const { quality, depth } = STEPS[++step];
+  if (quality && post.quality !== 'low') post.setQuality(quality);
+  if (depth) portals.maxDepth = depth;
+  resize();
+}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const frame = () => new Promise((r) => requestAnimationFrame(r));
@@ -92,9 +106,12 @@ async function build() {
   const cab = buildCab({ decay: 0, seed: 1 });
   cabWorld.add(cab.root);
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const env = pmrem.fromScene(new RoomEnvironment(), 0.035).texture;
-  cabWorld.scene.environment = env;
-  cabWorld.scene.environmentIntensity = 0.22;
+  const spec = { min: [-0.86, 0.08, 0.2], max: [0.86, 2.38, 2.12], res: [6, 7, 6], from: [0, 1.4, 1.25], room: [[-0.95, 0, 0.12], [0.95, 2.45, 2.2]] };
+  cab.grid = new LightGrid(spec, await loadBytes(cabLightUrl));
+  cabWorld.scene.add(cab.grid);
+  cab.setLightLevel(1);
+  cabWorld.gi = { spec };
+  cabWorld.scene.environment = captureEnvironment(renderer, pmrem, cabWorld.scene, spec.from);
   cabWorld.surface = 'stone';
   cabWorld.bloom = { strength: 0.14, radius: 0.35, threshold: 1.0 }; // the ceiling light is large: more than this fogs the view from the back of the car
   // the back-wall mirror is a real reflection: a portal that looks back into its own world
@@ -112,15 +129,18 @@ async function build() {
 
   // ---- floors ----
   const floors = [];
-  const ctx = { renderer, audio, camera, pmrem, hud, cabEnv: env, quality: post.quality };
+  const ctx = { renderer, audio, camera, pmrem, hud, quality: post.quality };
   const mods = DEV.only ? FLOOR_MODULES.filter((m) => DEV.only.split(',').includes(m.meta.id)) : FLOOR_MODULES;
+  const doors = loadTexture(doorsUrl);
+  const loading = mods.map((m) => m.load?.(ctx)); // all at once: they mostly wait for images to decode
+  for (const l of loading) l?.catch(() => {}); // reported below, when the floor is built
   for (let i = 0; i < mods.length; i++) {
     const mod = mods[i];
     hud.setProgress(0.15 + 0.75 * (i / mods.length), `Loading floor ${i + 1} of ${mods.length}`);
     await frame();
     const t0 = performance.now();
     let world;
-    try { world = mod.create({ ...ctx, assets: await mod.load?.(ctx) }); } catch (e) { console.error('floor failed', mod.meta.id, e); continue; }
+    try { world = mod.create({ ...ctx, assets: await loading[i] }); } catch (e) { console.error('floor failed', mod.meta.id, e); continue; }
     world.scene.matrixWorldAutoUpdate = false;
     world.scene.updateMatrixWorld(true);
     const f = { ...mod.meta, world, landing: world.landing };
@@ -138,7 +158,7 @@ async function build() {
   connectDoorways(floors);
 
   const elevator = new Elevator({ cabWorld, cab, floors, audio, voice, hud, player });
-  const finale = new Finale({ cabWorld, cab, elevator, player, audio, voice, hud, post, renderer, camera, floors });
+  const finale = new Finale({ cabWorld, cab, elevator, player, audio, voice, hud, post, renderer, camera, floors, doors: await doors });
   elevator.finale = finale;
 
   // landing call buttons
@@ -157,7 +177,7 @@ let started = false;
 const clock = new THREE.Timer();
 let time = 0;
 let lastWorld = null;
-let fpsAcc = 0, fpsN = 0, fps = 60, lowFpsTime = 0, qualityStep = 0;
+let fpsAcc = 0, fpsN = 0, fps = 60, lowFpsTime = 0;
 
 function worldsToTick(root, depth = 2, out = new Set()) {
   out.add(root);
@@ -208,13 +228,9 @@ function simulate(dt) {
   }
   if (player.world !== lastWorld) { lastWorld = player.world; hud.setMode(player.world.movement); }
 
-  // exposure + bloom follow where the player is
+  // every world keeps its own exposure and grade (see PostFX); bloom belongs to the lens, so it follows the visitor
   const w = player.world;
-  const targetExp = finale.exposureOverride ?? w.exposure;
-  renderer.toneMappingExposure += (targetExp - renderer.toneMappingExposure) * (1 - Math.exp(-dt * 2.5));
-  const b = finale.bloomOverride || w.bloom || { strength: 0.38, radius: 0.55, threshold: 1.0 };
-  Object.assign(post.bloomTarget, b);
-  post.gradeTarget = w.grade || {};
+  Object.assign(post.bloomTarget, finale.bloomOverride || w.bloom || { strength: 0.3, radius: 0.55, threshold: 1.0 });
 }
 
 function draw(dt) {
@@ -247,20 +263,14 @@ function loop() {
   if (!hud.paused) simulate(dt); // the world waits while a dialog is open
   draw(dt);
 
-  // adaptive resolution: keep the frame rate smooth on weaker GPUs
+  // keep the frame rate smooth on weaker graphics hardware
   const nowMs = performance.now();
   fpsAcc += (nowMs - (loop._last || nowMs)) / 1000; loop._last = nowMs; fpsN++;
   if (fpsAcc > 1) {
     fps = fpsN / fpsAcc; fpsAcc = 0; fpsN = 0;
-    if (!DEV.shot && started) {
-      if (fps < 40) lowFpsTime++; else lowFpsTime = Math.max(0, lowFpsTime - 1);
-      if (lowFpsTime >= 3 && qualityStep < 3) {
-        qualityStep++; lowFpsTime = 0;
-        const pr = Math.max(0.6, maxPR * [1, 0.8, 0.66, 0.55][qualityStep]);
-        renderer.setPixelRatio(pr); resize();
-        if (qualityStep >= 2) portals.maxDepth = 2;
-      }
-    }
+    if (DEV.shot || DEV.quality || document.hidden) return;
+    lowFpsTime = fps < 40 ? lowFpsTime + (fps < 22 ? 2 : 1) : Math.max(0, lowFpsTime - 1);
+    if (lowFpsTime >= 4 && step < STEPS.length - 1) { stepDown(); lowFpsTime = 0; }
   }
 }
 

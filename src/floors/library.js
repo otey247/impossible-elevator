@@ -4,25 +4,36 @@ import { createLanding } from '../core/landing.js';
 import { seenThrough } from '../core/portal.js';
 import * as TX from './library/textures.js';
 import {
-  P, AF, SD, AB, ZC, HW, HH, Z1, HZ0, HZ1, HZM, STAIR, LEVELS, T30, PW, ARCH, GLOBE_PHI,
+  P, AF, SD, AB, AI, HC, ZC, HW, HH, Z1, HZ0, HZ1, HZM, STAIR, LEVELS, T30, PW, ARCH, GLOBE_PHI,
   sideM, Batch, buildGalleryLevel, buildHallLevel, realBalusters, levelMatrices,
 } from './library/build.js';
-import { createLampLighting, voidDome, buildEnvironment, FOG_COLOR, FOG_DENSITY } from './library/lamps.js';
+import { createLampLighting, voidDome, shaftGLSL, SHAFT_LIGHT, FOG_COLOR, FOG_DENSITY } from './library/lamps.js';
 import { layoutBooks, shelvedBooks, buildFlock, buildDust, buildHalos } from './library/books.js';
 import { buildGateWall, buildClock, buildReadingTable, buildLadder, buildRope, doorwayGlow, doorBeam } from './library/props.js';
+import { LightGrid, captureEnvironment } from '../core/gi.js';
+import { loadBytes } from '../core/assets.js';
+import lightUrl from '../assets/library/light.bin?url';
 import { setupLibraryAudio } from './library/sound.js';
 
 export const meta = { id: '21', label: '21', level: 21, name: 'The Infinite Library', subtitle: 'Every book. Every floor.', voice: '21' };
 
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 const DEVQ = new URLSearchParams(location.search);
+const SHAFT = { radius: AI, z0: ZC, z1: Z1, light: 13 };
+// one storey of both galleries and the hallway between them; reflections follow the first gallery
+const GRID = {
+  min: [-7.1, 0, Z1 - 7.1], max: [7.1, P, -0.6], res: [11, 6, 22], repeat: true, far: 45,
+  from: [0, 1.9, ZC], room: [[-7.6, 0, ZC - 7.5], [7.6, HC, ZC + 7.5]],
+};
+
+export const load = async () => ({ light: await loadBytes(lightUrl) });
 
 export function create(ctx) {
   const TM = [performance.now()];
   const world = new World(meta.id, {
     movement: 'walk', exposure: 1.05, bounds: 40,
     spill: new THREE.Color(1.0, 0.64, 0.32), spillIntensity: 0.85,
-    bloom: { strength: 0.42, radius: 0.65, threshold: 1.0 },
+    bloom: { strength: 0.3, radius: 0.6, threshold: 1.0 },
   });
   world.surface = 'wood';
   world.ground = () => 0;
@@ -51,7 +62,7 @@ export function create(ctx) {
     { pos: tableLamps[0], color: new THREE.Color(1.0, 0.8, 0.52).multiplyScalar(3.2), region: rS, up: 0.05 },
     { pos: tableLamps[1], color: new THREE.Color(1.0, 0.8, 0.52).multiplyScalar(3.2), region: rS, up: 0.05 },
   ];
-  const lamp = createLampLighting({ pitch: P, levelLamps, staticLamps });
+  const lamp = createLampLighting({ pitch: P, levelLamps, staticLamps, shaft: SHAFT });
 
   /* ---------------- textures + materials ---------------- */
   const wal = TX.walnutTextures({ size: 512, seed: 3 });
@@ -62,35 +73,34 @@ export function create(ctx) {
   TM.push(performance.now());
   const bw = TX.bookWallTextures();
   TM.push(performance.now());
-  const env = buildEnvironment();
-  world.scene.environment = env;
   const std = (o, key) => lamp.patch(new THREE.MeshStandardMaterial(o), null, key);
   const M = {};
-  M.walnut = std({ map: wal.map, normalMap: wal.normalMap, normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.42, envMapIntensity: 0.45 });
-  M.dark = std({ color: new THREE.Color(0.035, 0.018, 0.01), roughness: 0.55, envMapIntensity: 0.5 });
-  M.parquet = std({ map: pq.map, normalMap: pq.normalMap, normalScale: new THREE.Vector2(0.4, 0.4), roughness: 0.3, envMapIntensity: 0.9 });
-  M.rug = std({ map: TX.rugTexture(), roughness: 0.95, envMapIntensity: 0.4 });
-  M.frieze = std({ map: TX.friezeTexture(wal.canvas), roughness: 0.42, envMapIntensity: 0.8 });
-  M.coffer = std({ map: TX.cofferTexture(wal.canvas), roughness: 0.6, envMapIntensity: 0.5 });
-  M.wall = std({ map: TX.wallTexture(), roughness: 0.9, envMapIntensity: 0.4 });
+  M.walnut = std({ map: wal.map, normalMap: wal.normalMap, normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.42 });
+  M.dark = std({ color: new THREE.Color(0.035, 0.018, 0.01), roughness: 0.55 });
+  M.parquet = std({ map: pq.map, normalMap: pq.normalMap, normalScale: new THREE.Vector2(0.4, 0.4), roughness: 0.3 });
+  M.rug = std({ map: TX.rugTexture(), roughness: 0.95 });
+  M.frieze = std({ map: TX.friezeTexture(wal.canvas), roughness: 0.42 });
+  M.coffer = std({ map: TX.cofferTexture(wal.canvas), roughness: 0.6 });
+  M.wall = std({ map: TX.wallTexture(), roughness: 0.9 });
   const panelTex = TX.panelTexture(wal.canvas);
-  M.panel = std({ map: panelTex, roughness: 0.5, envMapIntensity: 0.6 });
-  M.well = std({ map: bw.map, normalMap: bw.normalMap, normalScale: new THREE.Vector2(0.8, 0.8), roughness: 0.62, envMapIntensity: 0.5, side: THREE.BackSide }, 'b');
-  M.bookwall = std({ map: bw.map, normalMap: bw.normalMap, normalScale: new THREE.Vector2(0.8, 0.8), roughness: 0.62, envMapIntensity: 0.5 });
-  M.baluster = std({ color: new THREE.Color(0.12, 0.062, 0.032), alphaMap: TX.balusterTexture(), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.5, envMapIntensity: 0.6 }, 'd');
-  M.brass = std({ color: new THREE.Color(0.8, 0.55, 0.24), metalness: 1, roughness: 0.3, envMapIntensity: 1.0 });
+  M.panel = std({ map: panelTex, roughness: 0.5 });
+  M.well = std({ map: bw.map, normalMap: bw.normalMap, normalScale: new THREE.Vector2(0.8, 0.8), roughness: 0.62, side: THREE.BackSide }, 'b');
+  M.bookwall = std({ map: bw.map, normalMap: bw.normalMap, normalScale: new THREE.Vector2(0.8, 0.8), roughness: 0.62 });
+  M.baluster = std({ color: new THREE.Color(0.12, 0.062, 0.032), alphaMap: TX.balusterTexture(), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.5 }, 'd');
+  M.brass = std({ color: new THREE.Color(0.8, 0.55, 0.24), metalness: 1, roughness: 0.3 });
   M.globe = std({ color: 0x000000, emissive: new THREE.Color(1.0, 0.6, 0.28), emissiveIntensity: 2.6, roughness: 0.35 }, 'g');
   M.shade = std({ color: new THREE.Color(0.6, 0.45, 0.3), emissive: new THREE.Color(1.0, 0.62, 0.3), emissiveIntensity: 0.9, roughness: 0.4, side: THREE.DoubleSide }, 'd');
   M.bulb = lamp.patchFogOnly(new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 1.7, 0.85) }));
-  M.greenGlass = std({ color: new THREE.Color(0.01, 0.1, 0.04), emissive: new THREE.Color(0.03, 0.42, 0.13), emissiveIntensity: 1.3, roughness: 0.12, side: THREE.DoubleSide, envMapIntensity: 1.2 }, 'd');
-  M.leather = std({ map: TX.leatherTexture(), roughness: 0.55, envMapIntensity: 0.6 });
-  M.page = std({ map: TX.pageTexture(), roughness: 0.85, envMapIntensity: 0.3, side: THREE.DoubleSide }, 'd');
-  M.oxblood = std({ color: new THREE.Color(0.24, 0.03, 0.022), roughness: 0.55, envMapIntensity: 0.5 });
-  M.greenBook = std({ color: new THREE.Color(0.03, 0.1, 0.055), roughness: 0.55, envMapIntensity: 0.5 });
-  M.navy = std({ color: new THREE.Color(0.035, 0.045, 0.1), roughness: 0.55, envMapIntensity: 0.5 });
+  M.strip = lamp.patchFogOnly(new THREE.MeshBasicMaterial({ color: new THREE.Color(3.4, 2.2, 1.15) }));
+  M.greenGlass = std({ color: new THREE.Color(0.01, 0.1, 0.04), emissive: new THREE.Color(0.03, 0.42, 0.13), emissiveIntensity: 1.3, roughness: 0.12, side: THREE.DoubleSide }, 'd');
+  M.leather = std({ map: TX.leatherTexture(), roughness: 0.55 });
+  M.page = std({ map: TX.pageTexture(), roughness: 0.85, side: THREE.DoubleSide }, 'd');
+  M.oxblood = std({ color: new THREE.Color(0.24, 0.03, 0.022), roughness: 0.55 });
+  M.greenBook = std({ color: new THREE.Color(0.03, 0.1, 0.055), roughness: 0.55 });
+  M.navy = std({ color: new THREE.Color(0.035, 0.045, 0.1), roughness: 0.55 });
   M.iron = std({ color: new THREE.Color(0.02, 0.02, 0.02), metalness: 0.7, roughness: 0.35 });
-  M.velvet = std({ color: new THREE.Color(0.2, 0.015, 0.015), roughness: 0.85, envMapIntensity: 0.3 });
-  M.clockFace = std({ map: TX.clockTexture(), roughness: 0.55, envMapIntensity: 0.4 });
+  M.velvet = std({ color: new THREE.Color(0.2, 0.015, 0.015), roughness: 0.85 });
+  M.clockFace = std({ map: TX.clockTexture(), roughness: 0.55 });
   // frosted globes: brighter in the middle, softer toward the rim
   {
     const prev = M.globe.onBeforeCompile;
@@ -153,9 +163,9 @@ export function create(ctx) {
 
   /* ---------------- the flock, dust and lamp haze ---------------- */
   const fog = { color: FOG_COLOR, density: FOG_DENSITY };
-  const flock = buildFlock({ center: V3(0, 0, ZC), count: 120, lampsLocal: G0L, lampColor: lampC.clone().multiplyScalar(24), pitch: P, fog });
+  const flock = buildFlock({ center: V3(0, 0, ZC), count: 170, lampsLocal: G0L, lampColor: lampC.clone().multiplyScalar(24), skyColor: SHAFT_LIGHT.clone().multiplyScalar(8), pitch: P, fog });
   root.add(flock.mesh);
-  const dust = buildDust({ box: new THREE.Box3(V3(-6.5, -0.5, ZC - 6.8), V3(6.5, 8.0, ZC + 6.6)), lamps: [...G0L, ...sconces], lampColor: lampC.clone().multiplyScalar(30), pitch: P, fog });
+  const dust = buildDust({ box: new THREE.Box3(V3(-6.5, -0.5, ZC - 6.8), V3(6.5, 8.0, ZC + 6.6)), lamps: [...G0L, ...sconces], lampColor: lampC.clone().multiplyScalar(30), skyColor: SHAFT_LIGHT.clone().multiplyScalar(4), shaft: V3(0, SHAFT.radius, ZC), pitch: P, fog });
   root.add(dust.points);
   const haloPts = [];
   for (let k = -LEVELS; k <= LEVELS; k++) {
@@ -163,7 +173,7 @@ export function create(ctx) {
     haloPts.push(new THREE.Vector4(hallLamp.x, hallLamp.y + k * P, hallLamp.z, 0.45));
   }
   for (const p of sconces) haloPts.push(new THREE.Vector4(p.x, p.y, p.z, 0.32));
-  const halos = buildHalos(haloPts, { size: 0.85, color: new THREE.Color(0.24, 0.14, 0.06), fog });
+  const halos = buildHalos(haloPts, { size: 0.85, color: new THREE.Color(0.15, 0.09, 0.04), fog });
   root.add(halos);
   root.add(voidDome());
   TM.push(performance.now());
@@ -171,8 +181,8 @@ export function create(ctx) {
 
   /* ---------------- the elevator gate, set into the shelving ---------------- */
   const gateWal = TX.walnutVariant(wal.canvas, { size: 512, shade: 0.45 });
-  const frameMat = lamp.patch(new THREE.MeshPhysicalMaterial({ map: gateWal.map, color: 0xffffff, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.12, envMapIntensity: 0.8 }), null, 'p');
-  const doorMat = lamp.patch(new THREE.MeshStandardMaterial({ color: new THREE.Color(0.5, 0.33, 0.15), metalness: 1, roughness: 0.32, envMapIntensity: 1.0 }));
+  const frameMat = lamp.patch(new THREE.MeshPhysicalMaterial({ map: gateWal.map, color: 0xffffff, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.12 }), null, 'p');
+  const doorMat = lamp.patch(new THREE.MeshStandardMaterial({ color: new THREE.Color(0.5, 0.33, 0.15), metalness: 1, roughness: 0.32 }));
   world.add(root);
   TM.push(performance.now());
   world.landing = createLanding(world, new THREE.Matrix4(), { label: meta.label, frameMat, doorMat, backFinish: 'none' });
@@ -200,6 +210,48 @@ export function create(ctx) {
   const glow = doorwayGlow(-HW / 2, HZM, coldC.clone().multiplyScalar(0.5));
   const beam = doorBeam(-HW / 2, HZM, coldC.clone().multiplyScalar(0.05));
   world.add(glow, beam);
+
+  /* ---------------- bounced light, reflections and the air ---------------- */
+  world.scene.add(new LightGrid(GRID, ctx.assets.light));
+  world.gi = {
+    spec: GRID,
+    prepare() {
+      for (const o of [halos, dust.points, flock.mesh, glow, beam]) o.visible = false;
+      // five storeys are as many as a probe can see
+      const m = new THREE.Matrix4(), at = new THREE.Vector3();
+      root.traverse((o) => {
+        if (!o.isInstancedMesh || o === books) return;
+        let n = 0;
+        for (let i = 0; i < o.count; i++) { o.getMatrixAt(i, m); if (Math.abs(at.setFromMatrixPosition(m).y) < 2.5 * P) o.setMatrixAt(n++, m); }
+        o.count = n; o.instanceMatrix.needsUpdate = true;
+      });
+    },
+  };
+  world.scene.environment = captureEnvironment(ctx.renderer, ctx.pmrem, world.scene, GRID.from, { hide: [halos, dust.points, flock.mesh, glow, beam] });
+  world.volume = {
+    far: 42, steps: 28,
+    uniforms: {
+      uTime: { value: 0 }, uShaft: { value: SHAFT_LIGHT.clone().multiplyScalar(3.2) }, uLampC: { value: lampC.clone().multiplyScalar(0.7) },
+      uGlobes: { value: [...G0L, ...G1L] },
+    },
+    glsl: /* glsl */`
+      uniform float uTime; uniform vec3 uShaft, uLampC, uGlobes[8];
+      ${shaftGLSL(SHAFT)}
+      float streaks(vec2 p) { // slow beams within the shaft
+        return 0.35 + 1.1 * smoothstep(-0.1, 0.9, sin(p.x * 2.3 + 1.6 * sin(p.y * 1.4 + uTime * 0.05) + uTime * 0.03) * sin(p.y * 2.0 - 1.3 * sin(p.x * 1.1 - uTime * 0.04)));
+      }
+      vec4 volumeAt(vec3 p, vec3 dir) {
+        if (p.z > -0.36) return vec4(0.0);
+        float d = 0.014;
+        vec2 slant = p.xz - vec2(0.12, 0.08) * mod(p.y, ${P.toFixed(2)});
+        vec3 l = uShaft * libShaft(p, 0.35) * streaks(slant) * (0.4 + 0.6 * abs(dir.y) + 0.5 * smoothstep(-4.0, 20.0, p.y));
+        vec3 q = vec3(p.x, mod(p.y + 0.25, ${P.toFixed(2)}) - 0.25, p.z);
+        int first = p.z > ${HZM.toFixed(3)} ? 0 : 4;
+        for (int i = first; i < first + 4; i++) { vec3 v = uGlobes[i] - q; l += uLampC / (dot(v, v) + 0.12); }
+        return vec4(l * d, d * 0.3);
+      }`,
+  };
+  world.grade = { contrast: 1.1, saturation: 1.1, shadows: new THREE.Color(0.94, 0.99, 1.08), highlights: new THREE.Color(1.02, 1.0, 0.95), aoRadius: 0.7 };
 
   /* ---------------- colliders ---------------- */
   const sideBox = (gm, i, x, z, w, d, h = 2) => world.addBox(gm.clone().multiply(sideM(i)).multiply(new THREE.Matrix4().makeTranslation(x, h / 2, z)), V3(w, h, d));
@@ -229,6 +281,7 @@ export function create(ctx) {
   /* ---------------- animation ---------------- */
   world.onUpdate((dt, t) => {
     flock.uniforms.uTime.value = t;
+    world.volume.uniforms.uTime.value = t;
     dust.uniforms.uTime.value = t;
     dust.uniforms.uPR.value = ctx.renderer.getPixelRatio();
     glow.material.uniforms.uTime.value = t;

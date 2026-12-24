@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clipShader } from '../common.js';
+import { AF, AO, PW, T30, BOARDS, ROWH } from './build.js';
 
 /*
  * Lighting for an infinite, instanced library.
@@ -8,22 +9,56 @@ import { clipShader } from '../common.js';
  * them. Instead each MeshStandardMaterial gets a small analytic lighting pass: the "per level"
  * lamps are evaluated at the level the fragment belongs to (so every gallery, up and down the
  * shaft, is lit by its own pair of globes), plus a few static lamps that exist only at the
- * player's level. Region masks stop light from passing through walls between rooms.
- * The fog is also patched: the haze brightens toward the top of the shaft and darkens toward
- * the abyss, which sells the idea that it goes on forever in both directions.
+ * player's level. Region masks stop light from passing through walls between rooms. A brass strip
+ * lamp hangs in front of every bookcase and washes down the spines.
+ * The fog is also patched: far above, the shaft dissolves into pale light, far below into midnight
+ * blue, which sells the idea that it goes on forever in both directions.
  */
 
-export const FOG_COLOR = new THREE.Color(0.105, 0.06, 0.027);
-export const FOG_DENSITY = 0.045;
+export const FOG_COLOR = new THREE.Color(0.026, 0.037, 0.06);
+export const FOG_DENSITY = 0.036;
 
 /** GLSL: vertical fog tint as a function of height difference to the camera. */
 export const FOG_TINT_GLSL = /* glsl */`
   vec3 libFogTint(float dy) {
     float up = smoothstep(0.0, 42.0, dy), dn = smoothstep(0.0, 42.0, -dy);
-    return vec3(1.0) + vec3(0.42, 0.36, 0.26) * up - vec3(0.62, 0.66, 0.72) * dn;
+    return vec3(1.0) + vec3(8.6, 7.6, 6.0) * up * up - vec3(0.78, 0.72, 0.6) * dn;
   }`;
 
-export function createLampLighting({ pitch, levelLamps, staticLamps }) {
+/** GLSL: how far inside a gallery's open shaft a point stands, 0 at the balustrade. Both galleries, every storey. */
+export const shaftGLSL = ({ radius, z0, z1 }) => /* glsl */`
+  float libShaft(vec3 p, float soft) {
+    vec2 q = abs(p.xz - vec2(0.0, p.z > ${((z0 + z1) / 2).toFixed(3)} ? ${z0.toFixed(3)} : ${z1.toFixed(3)}));
+    return smoothstep(${radius.toFixed(3)} + soft, ${radius.toFixed(3)} - soft, max(q.y, q.y * 0.5 + q.x * 0.8660254));
+  }`;
+/** Pale light that falls down the shafts from somewhere far above the last gallery. */
+export const SHAFT_LIGHT = new THREE.Color(0.66, 0.82, 1.0);
+
+/** Where the strip lamps hang: distance from the gallery's centre, height above its floor. */
+export const STRIP = { a: AF - 0.55, y: 3.26 };
+const shelfGLSL = ({ z0, z1 }) => /* glsl */`
+  // light on a point from the strip lamp of the nearest bookcase wall; xyz = direction, w = strength
+  vec4 libShelf(vec3 p, float y) {
+    vec2 q = p.xz - vec2(0.0, p.z > ${((z0 + z1) / 2).toFixed(3)} ? ${z0.toFixed(3)} : ${z1.toFixed(3)});
+    vec3 s = vec3(q.y, 0.8660254 * q.x + 0.5 * q.y, 0.8660254 * q.x - 0.5 * q.y), m = abs(s);
+    vec2 n = m.x > max(m.y, m.z) ? vec2(0.0, sign(s.x)) : m.y > m.z ? vec2(0.8660254, 0.5) * sign(s.y) : vec2(0.8660254, -0.5) * sign(s.z);
+    float a = max(m.x, max(m.y, m.z)), along = abs(q.x * n.y - q.y * n.x);
+    vec2 v = vec2(${STRIP.a.toFixed(3)} - a, ${STRIP.y.toFixed(3)} - y);
+    float d = length(v);
+    v /= d;
+    float w = 1.0 - smoothstep(${(AF * T30 - PW - 0.1).toFixed(3)}, ${(AF * T30 - PW + 0.9).toFixed(3)}, along);
+    w *= smoothstep(-0.1, 0.85, dot(v, vec2(-0.72, 0.69))); // the brass hood opens toward the books
+    float fade = saturate(1.0 - d / 5.5);
+    w *= fade * fade * step(a, ${(AO + 0.05).toFixed(3)});
+    if (a > ${(AF + 0.004).toFixed(3)}) { // each shelf shades the tops of the books under it
+      float at = y + (${STRIP.y.toFixed(3)} - y) * (a - ${AF.toFixed(3)}) / (a - ${STRIP.a.toFixed(3)});
+      float board = ${BOARDS[0].toFixed(3)} + ceil((y - ${BOARDS[0].toFixed(3)}) / ${ROWH.toFixed(4)}) * ${ROWH.toFixed(4)} - 0.032;
+      w *= smoothstep(board + 0.012, board - 0.03, at);
+    }
+    return vec4(n.x * v.x, v.y, n.y * v.x, w / (d + 0.45));
+  }`;
+
+export function createLampLighting({ pitch, levelLamps, staticLamps, shaft }) {
   const NL = levelLamps.length, NS = staticLamps.length;
   const U = {
     uLP: { value: levelLamps.map((l) => l.pos.clone()) },
@@ -35,6 +70,8 @@ export function createLampLighting({ pitch, levelLamps, staticLamps }) {
     uSR: { value: staticLamps.map((l) => l.region.clone()) },
     uSU: { value: staticLamps.map((l) => l.up ?? 1) },
     uPitch: { value: pitch },
+    uStrip: { value: new THREE.Color(1.0, 0.69, 0.38).multiplyScalar(13) },
+    uShaftLight: { value: SHAFT_LIGHT.clone().multiplyScalar(shaft.light) },
   };
 
   const VERT_PARS = 'varying vec3 vLW;\n';
@@ -52,6 +89,9 @@ export function createLampLighting({ pitch, levelLamps, staticLamps }) {
     uniform vec3 uSP[${NS}]; uniform vec3 uSC[${NS}]; uniform vec4 uSR[${NS}]; uniform float uSU[${NS}];
     uniform float uPitch;
     ${FOG_TINT_GLSL}
+    ${shaftGLSL(shaft)}
+    ${shelfGLSL(shaft)}
+    uniform vec3 uShaftLight, uStrip;
     // region: x = zmin, y = zmax, z = soft edge, w = range
     // up: fraction of the light the lamp throws upward (shaded tops)
     void libLamp(vec3 lp, vec3 lc, vec4 rg, float up, vec3 N, vec3 V, PhysicalMaterial material, inout ReflectedLight rl) {
@@ -76,6 +116,18 @@ export function createLampLighting({ pitch, levelLamps, staticLamps }) {
       if (abs(lvl) < 0.5) {
         for (int i = 0; i < ${NS}; i++) libLamp(uSP[i], uSC[i], uSR[i], uSU[i], geometryNormal, geometryViewDir, material, reflectedLight);
       }
+      vec4 shelf = libShelf(vLW, vLW.y - lvl * uPitch);
+      if (shelf.w > 0.0) {
+        vec3 shelfL = normalize((viewMatrix * vec4(shelf.xyz, 0.0)).xyz);
+        vec3 shelfIrr = uStrip * (shelf.w * saturate(dot(geometryNormal, shelfL)));
+        reflectedLight.directDiffuse += shelfIrr * BRDF_Lambert(material.diffuseContribution);
+        reflectedLight.directSpecular += shelfIrr * BRDF_GGX(shelfL, geometryViewDir, geometryNormal, material);
+      }
+      // the shaft light rakes the rails, the newels and the first boards of every floor
+      vec3 shaftL = normalize((viewMatrix * vec4(0.12, 1.0, 0.08, 0.0)).xyz);
+      vec3 shaftIrr = uShaftLight * (saturate(dot(geometryNormal, shaftL)) * libShaft(vLW, 0.16));
+      reflectedLight.directDiffuse += shaftIrr * BRDF_Lambert(material.diffuseContribution);
+      reflectedLight.directSpecular += shaftIrr * BRDF_GGX(shaftL, geometryViewDir, geometryNormal, material);
     }`;
   const FOG = /* glsl */`
     #ifdef USE_FOG
@@ -144,49 +196,4 @@ export function voidDome() {
   m.renderOrder = -1000;
   m.name = 'library-void';
   return m;
-}
-
-/**
- * Environment for reflections (brass, polished wood, the parquet): a dim warm room with a bright
- * band of lamps around the horizon and a glowing haze up the shaft. CPU half-float equirect
- * (no render passes at build time).
- */
-export function buildEnvironment() {
-  const W = 256, H = 128;
-  const data = new Uint16Array(W * H * 4);
-  const toH = THREE.DataUtils.toHalfFloat;
-  const lamps = [];
-  for (let i = 0; i < 9; i++) lamps.push({ az: i / 9 * Math.PI * 2 + 0.3, el: 0.12 + (i % 3) * 0.05, s: i % 2 ? 0.05 : 0.08 });
-  for (let j = 0; j < H; j++) {
-    const v = (j + 0.5) / H;
-    const el = (v - 0.5) * Math.PI;
-    const y = Math.sin(el);
-    for (let i = 0; i < W; i++) {
-      const u = (i + 0.5) / W;
-      const az = (u - 0.5) * Math.PI * 2;
-      // walls: dark walnut and leather, warmer around eye level; haze up the shaft, dark below
-      const band = Math.exp(-Math.pow(y / 0.35, 2));
-      let r = 0.025 + 0.06 * band, g = 0.014 + 0.034 * band, b = 0.007 + 0.016 * band;
-      if (y > 0) { const k = Math.pow(y, 3); r += 0.16 * k; g += 0.095 * k; b += 0.045 * k; }
-      else { const k = Math.pow(-y, 2); r *= 1 - 0.6 * k; g *= 1 - 0.6 * k; b *= 1 - 0.6 * k; }
-      // shelving rhythm: vertical banding (books vs. pilasters)
-      const rib = 0.75 + 0.25 * Math.cos(az * 18);
-      r *= rib; g *= rib; b *= rib;
-      for (const l of lamps) {
-        let da = Math.abs(az - (l.az - Math.PI)); da = Math.min(da, Math.PI * 2 - da);
-        const dd = Math.hypot(da * Math.cos(el), el - l.el);
-        const k = Math.exp(-Math.pow(dd / l.s, 2));
-        r += 6.0 * k; g += 3.6 * k; b += 1.6 * k;
-      }
-      const o = (j * W + i) * 4;
-      data[o] = toH(r); data[o + 1] = toH(g); data[o + 2] = toH(b); data[o + 3] = toH(1);
-    }
-  }
-  const t = new THREE.DataTexture(data, W, H, THREE.RGBAFormat, THREE.HalfFloatType);
-  t.mapping = THREE.EquirectangularReflectionMapping;
-  t.colorSpace = THREE.LinearSRGBColorSpace;
-  t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearFilter;
-  t.generateMipmaps = false;
-  t.needsUpdate = true;
-  return t;
 }

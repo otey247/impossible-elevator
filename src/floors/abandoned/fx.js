@@ -12,87 +12,52 @@ const FOGF = '#include <fog_pars_fragment>';
 const fogU = () => THREE.UniformsUtils.clone(THREE.UniformsLib.fog);
 
 /**
- * The puddle under the hatch: black water that mirrors the tube, the hatch light and the warm
- * doorway analytically, with ripple rings from each drip. `drips` is a ring buffer of impact times.
+ * The drowned floor: old terrazzo under a film of black water. Where it is wet the floor lets the mirrored
+ * car below show through (more at a glancing angle); each drip sends rings across it.
  */
-export function puddle({ center, size, tubeA, tubeB, hatch, door }) {
-  const uniforms = {
-    ...fogU(),
-    uTime: { value: 0 }, uDrips: { value: [-99, -99, -99, -99, -99, -99] }, uDripPos: { value: new THREE.Vector2(center.x, center.z) },
-    uTubeA: { value: tubeA.clone() }, uTubeB: { value: tubeB.clone() }, uTubeK: { value: 1 },
-    uHatch: { value: hatch.clone() }, uDoor: { value: door.clone() }, uDoorK: { value: 0 }, uCenter: { value: new THREE.Vector2(center.x, center.z) },
-  };
-  const mat = clipShader({
-    uniforms,
-    vertexShader: /* glsl */`
-      ${FOGV}
-      varying vec3 vW;
-      void main(){ vW = (modelMatrix * vec4(position, 1.0)).xyz; vec4 mvPosition = viewMatrix * vec4(vW, 1.0);
-        // @clip
-        gl_Position = projectionMatrix * mvPosition;
-        #include <fog_vertex>
-      }`,
-    fragmentShader: /* glsl */`
+export function wetFloor({ map, drip, x, z }) {
+  const uniforms = { uTime: { value: 0 }, uDrips: { value: [-99, -99, -99, -99, -99, -99] }, uDripPos: { value: new THREE.Vector2(drip.x, drip.z) } };
+  const mat = new THREE.MeshStandardMaterial({ map, color: new THREE.Color(0.34, 0.33, 0.3), roughness: 0.8, transparent: true });
+  mat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, uniforms);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
+      varying vec3 vWPos; uniform float uTime, uDrips[6]; uniform vec2 uDripPos;
       ${HASH}
-      ${FOGF}
-      varying vec3 vW;
-      uniform float uTime, uDrips[6], uTubeK, uDoorK;
-      uniform vec2 uDripPos, uCenter;
-      uniform vec3 uTubeA, uTubeB, uHatch, uDoor;
-      float lineGlint(vec3 ro, vec3 rd, vec3 a, vec3 b, float sharp){
-        float acc = 0.0;
-        for (int i = 0; i < 7; i++){ vec3 p = mix(a, b, float(i) / 6.0); vec3 d = normalize(p - ro); acc = max(acc, pow(max(dot(rd, d), 0.0), sharp)); }
-        return acc;
-      }
-      void main(){
-        vec2 p = vW.xz;
-        // irregular puddle outline
-        vec2 q = (p - uCenter) / vec2(${size.x.toFixed(3)}, ${size.y.toFixed(3)});
-        float shape = length(q) + (vn(p * 3.1) - 0.5) * 0.55 + (vn(p * 9.0) - 0.5) * 0.15;
-        float wet = smoothstep(0.55, 0.38, shape);
-        float depth = smoothstep(0.5, 0.15, shape);
-        if (wet < 0.01) discard;
-        // ripple rings from drips: height field gradient
-        vec2 grad = vec2(0.0);
-        for (int i = 0; i < 6; i++){
+      float wet = 0.0; vec2 ripple = vec2(0.0);`)
+      .replace('#include <map_fragment>', `#include <map_fragment>
+      {
+        vec2 p = vWPos.xz;
+        float low = vn(p * 1.7 + 3.0) * 0.55 + vn(p * 4.3) * 0.3 + vn(p * 11.0) * 0.15; // the floor sags toward the drip
+        low += 0.38 * smoothstep(1.3, 0.1, length(p - uDripPos));
+        wet = smoothstep(0.46, 0.60, low);
+        for (int i = 0; i < 6; i++) {
           float age = uTime - uDrips[i];
           if (age < 0.0 || age > 3.5) continue;
-          vec2 d = p - uDripPos; float r = length(d) + 1e-4;
-          float front = age * 0.32;
+          vec2 d = p - uDripPos; float r = length(d) + 1e-4, front = age * 0.32;
           float env = exp(-age * 1.1) * smoothstep(front + 0.03, front - 0.02, r) * smoothstep(0.0, 0.03, r);
-          float ph = (r - front) * 70.0;
-          grad += (d / r) * cos(ph) * env * 0.9 / (1.0 + r * 6.0);
+          ripple += (d / r) * cos((r - front) * 70.0) * env / (1.0 + r * 6.0);
         }
-        // fine wind shiver from the shaft
-        grad += (vec2(vn(p * 14.0 + uTime * 0.6), vn(p * 14.0 - uTime * 0.5)) - 0.5) * 0.02;
-        vec3 N = normalize(vec3(-grad.x, 1.0, -grad.y));
-        vec3 V = normalize(cameraPosition - vW);
-        vec3 R = reflect(-V, N);
-        float fres = 0.04 + 0.96 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
-        vec3 col = vec3(0.006, 0.008, 0.01);
-        // the dying tube, the cold light far up the shaft, the warm door of the other car
-        col += vec3(0.75, 0.9, 1.0) * lineGlint(vW, R, uTubeA, uTubeB, 900.0) * 6.0 * uTubeK;
-        col += vec3(0.6, 0.75, 1.0) * pow(max(dot(R, normalize(uHatch - vW)), 0.0), 120.0) * 2.2;
-        col += vec3(1.0, 0.72, 0.45) * pow(max(dot(R, normalize(uDoor - vW)), 0.0), 40.0) * 2.5 * uDoorK;
-        col += vec3(0.02, 0.025, 0.03) * (0.4 + uTubeK * 0.6) * (R.y * 0.5 + 0.5);
-        col *= mix(0.35, 1.0, fres + 0.2);
-        float alpha = wet * mix(0.55, 0.92, depth);
-        gl_FragColor = vec4(col, alpha);
-        #include <fog_fragment>
-      }`,
-    transparent: true, depthWrite: false, fog: true,
-    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
-  });
-  const g = new THREE.PlaneGeometry(size.x * 2.4, size.y * 2.4); g.rotateX(-Math.PI / 2);
-  const m = new THREE.Mesh(g, mat);
-  m.position.set(center.x, 0.004, center.z);
-  m.renderOrder = 2;
-  m.name = 'puddle';
-  let head = 0;
-  return {
-    mesh: m, uniforms,
-    drip(t) { uniforms.uDrips.value[head] = t; head = (head + 1) % 6; },
+        ripple += (vec2(vn(p * 14.0 + uTime * 0.6), vn(p * 14.0 - uTime * 0.5)) - 0.5) * 0.02;
+        float damp = smoothstep(0.30, 0.50, low);
+        diffuseColor.rgb *= mix(1.0, 0.42, damp);
+        vec3 V = normalize(cameraPosition - vWPos), N = normalize(vec3(-ripple.x, 1.0, -ripple.y));
+        float mirror = 0.16 + 0.84 * pow(1.0 - max(dot(N, V), 0.0), 3.0);
+        diffuseColor.a = 1.0 - wet * clamp(mirror * (1.0 + dot(ripple, V.xz) * 3.0), 0.0, 0.94);
+      }`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+      roughnessFactor = mix(mix(roughnessFactor, 0.34, smoothstep(0.0, 0.5, wet)), 0.05, wet);`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      normal = normalize(normal + (viewMatrix * vec4(-ripple.x, 0.0, -ripple.y, 0.0)).xyz * wet * 0.6);`);
   };
+  const g = new THREE.PlaneGeometry(x[1] - x[0], z[1] - z[0]).rotateX(-Math.PI / 2).translate((x[0] + x[1]) / 2, 0.001, (z[0] + z[1]) / 2);
+  const m = new THREE.Mesh(g, mat);
+  m.receiveShadow = true;
+  m.renderOrder = -1;
+  m.name = 'wet-floor';
+  let head = 0;
+  return { mesh: m, uniforms, drip(t) { uniforms.uDrips.value[head] = t; head = (head + 1) % 6; } };
 }
 
 /** Dust motes drifting in the stale air; they catch the shaft light and the tube. */
@@ -162,64 +127,6 @@ export function dust({ count = 700, box, beam }) {
   pts.frustumCulled = false;
   pts.name = 'dust';
   return { points: pts, uniforms };
-}
-
-/**
- * Faint cold god-ray falling through the open hatch: a camera-facing ribbon that turns about
- * the beam axis (so it reads as a soft volume from anywhere), feathered across its width.
- */
-export function godRay({ x, z, w, d, top, spread = 1.35, tilt = new THREE.Vector2(0.05, 0.12) }) {
-  const g = new THREE.PlaneGeometry(2, 1, 1, 12);
-  g.translate(0, 0.5, 0); // x: -1..1 across, y: 0 (hatch) .. 1 (floor)
-  const dir = new THREE.Vector3(tilt.x, -1, tilt.y);
-  const len = top / 1.0; // reaches the floor
-  const hw = Math.max(w, d) * 0.5;
-  const uniforms = {
-    uTime: { value: 0 }, uK: { value: 1 },
-    uTop: { value: new THREE.Vector3(x, top, z) }, uDir: { value: dir }, uLen: { value: len },
-    uW0: { value: hw * 0.95 }, uW1: { value: hw * spread },
-  };
-  const mat = clipShader({
-    uniforms,
-    vertexShader: /* glsl */`
-      uniform vec3 uTop, uDir; uniform float uLen, uW0, uW1;
-      varying vec2 vUv; varying float vFace; varying vec3 vW;
-      void main(){
-        float t = position.y;
-        vec3 axisP = uTop + uDir * (t * uLen);
-        vec3 toCam = normalize(cameraPosition - axisP);
-        vec3 side = normalize(cross(normalize(uDir), toCam) + vec3(1e-4, 0.0, 0.0));
-        vec3 wp = axisP + side * position.x * mix(uW0, uW1, t);
-        vFace = 1.0 - abs(dot(normalize(uDir), toCam));
-        vUv = vec2(position.x, t); vW = wp;
-        vec4 mvPosition = viewMatrix * vec4(wp, 1.0);
-        // @clip
-        gl_Position = projectionMatrix * mvPosition;
-      }`,
-    fragmentShader: /* glsl */`
-      ${HASH}
-      uniform float uTime, uK;
-      varying vec2 vUv; varying float vFace; varying vec3 vW;
-      void main(){
-        float across = 1.0 - vUv.x * vUv.x; across *= across;
-        float along = smoothstep(0.0, 0.06, vUv.y) * mix(1.0, 0.45, vUv.y) * smoothstep(1.0, 0.9, vUv.y);
-        // slow drifting density, streaked along the beam
-        float n = 0.55 + 0.45 * vn(vec2(vUv.x * 2.5 + uTime * 0.04, vUv.y * 3.0 - uTime * 0.07))
-                     * (0.7 + 0.3 * vn(vec2(vUv.x * 9.0 - uTime * 0.02, vUv.y * 0.8)));
-        // looking straight along the beam it would stack up: fade it out
-        float face = smoothstep(0.05, 0.45, vFace);
-        // fade where the camera is inside the beam
-        float near = smoothstep(0.15, 0.7, length(vW - cameraPosition));
-        float a = across * along * n * face * near * 0.16 * (0.35 + 0.65 * uK);
-        gl_FragColor = vec4(vec3(0.55, 0.7, 1.0) * a, 1.0);
-      }`,
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-  });
-  const m = new THREE.Mesh(g, mat);
-  m.frustumCulled = false;
-  m.renderOrder = 3;
-  m.name = 'godray';
-  return { mesh: m, uniforms };
 }
 
 /** Sparks spat out of a dead button: a tiny CPU particle system (one draw call). */

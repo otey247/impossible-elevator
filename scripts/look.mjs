@@ -40,8 +40,7 @@ const shoot = async (name, id, view) => {
       player.pos.y = y ?? (f.world.ground ? f.world.ground(p.x, p.z) : p.y);
       player.yaw = Math.atan2(a.elements[8], a.elements[10]) + yaw; player.pitch = pitch;
     }
-    for (let i = 0; i < 40; i++) post._follow(0.1); // settle the grade
-    renderer.toneMappingExposure = player.world.exposure;
+    for (let i = 0; i < 40; i++) post._follow(0.1, player.world); // let the lens settle
     await window.__advance(T, 0.1);
     const r = renderer.info.render;
     return `${r.calls} calls ${(r.triangles / 1e6).toFixed(2)}M tris`;

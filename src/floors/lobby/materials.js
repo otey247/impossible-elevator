@@ -7,18 +7,18 @@ export function lobbyMaterials(L) {
   const c = (r, g, b) => new THREE.Color().setRGB(r, g, b);
 
   const nero = tex(marbleCanvas({ size: 1024, base: '#0a0a0c', cloud: 'rgba(255,255,255,0.035)', vein: 'rgba(205,200,190,0.42)', veins: 9, seed: 3, width: 2.4, wob: 0.24, branches: 2, dir: 0.75, blur: 2.2 }));
-  const stoneBlack = new THREE.MeshPhysicalMaterial({ map: nero, roughness: 0.16, metalness: 0, clearcoat: 0.7, clearcoatRoughness: 0.06, envMapIntensity: 1.7 });
+  const stoneBlack = new THREE.MeshPhysicalMaterial({ map: nero, roughness: 0.16, metalness: 0, clearcoat: 0.7, clearcoatRoughness: 0.06 });
 
-  const gold = new THREE.MeshStandardMaterial({ color: c(1.0, 0.72, 0.36), metalness: 1, roughness: 0.24, envMapIntensity: 2.2 });
-  const goldSatin = new THREE.MeshStandardMaterial({ color: c(0.92, 0.66, 0.34), metalness: 1, roughness: 0.42, envMapIntensity: 1.9 });
+  const gold = new THREE.MeshStandardMaterial({ color: c(1.0, 0.72, 0.36), metalness: 1, roughness: 0.24 });
+  const goldSatin = new THREE.MeshStandardMaterial({ color: c(0.92, 0.66, 0.34), metalness: 1, roughness: 0.42 });
   // brass strips set into the marble: foot-worn, so they glint rather than mirror the chandelier
-  const inlay = new THREE.MeshStandardMaterial({ color: c(0.8, 0.58, 0.3), metalness: 1, roughness: 0.4, envMapIntensity: 0.75 });
+  const inlay = new THREE.MeshStandardMaterial({ color: c(0.8, 0.58, 0.3), metalness: 1, roughness: 0.4 });
 
   const trav = tex(travertineCanvas(512, 11));
   const travertine = new THREE.MeshStandardMaterial({ map: trav, roughness: 0.62, color: c(0.92, 0.86, 0.8) });
 
   const eb = tex(ebonyCanvas(512, 512, 21));
-  const ebony = new THREE.MeshPhysicalMaterial({ map: eb, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.1, envMapIntensity: 1.4 });
+  const ebony = new THREE.MeshPhysicalMaterial({ map: eb, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.1 });
 
   const plaster = new THREE.MeshStandardMaterial({ color: c(0.55, 0.45, 0.33), roughness: 0.88 });
   const plasterDark = new THREE.MeshStandardMaterial({ color: c(0.2, 0.15, 0.11), roughness: 0.85 });
@@ -29,7 +29,7 @@ export function lobbyMaterials(L) {
   const bulb = new THREE.MeshBasicMaterial({ color: c(3.4, 2.25, 1.3) });
   const opal = new THREE.MeshStandardMaterial({ color: c(0.1, 0.08, 0.06), emissive: c(1, 0.78, 0.52), emissiveIntensity: 2.0, roughness: 0.4 });
   const leather = new THREE.MeshPhysicalMaterial({ color: c(0.1, 0.022, 0.015), roughness: 0.6, clearcoat: 0.3, clearcoatRoughness: 0.4, sheen: 0.4, sheenColor: c(0.5, 0.25, 0.15), sheenRoughness: 0.6 });
-  const lacquer = new THREE.MeshPhysicalMaterial({ color: c(0.008, 0.007, 0.007), roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.05, envMapIntensity: 1.8 });
+  const lacquer = new THREE.MeshPhysicalMaterial({ color: c(0.008, 0.007, 0.007), roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.05 });
   const velvet = new THREE.MeshStandardMaterial({ color: c(0.2, 0.012, 0.02), roughness: 0.95 });
   const drape = new THREE.MeshStandardMaterial({ color: c(0.025, 0.08, 0.06), roughness: 0.9, side: THREE.DoubleSide });
   const paper = new THREE.MeshStandardMaterial({ color: c(0.78, 0.72, 0.6), roughness: 0.9 });
@@ -45,7 +45,7 @@ export function lobbyMaterials(L) {
   const layout = tex(floorLayoutCanvas(L), { aniso: 16 });
   layout.wrapS = layout.wrapT = THREE.ClampToEdgeWrapping;
   const veins = tex(veinMask(512, 5), { srgb: false, aniso: 8 });
-  const floor = new THREE.MeshStandardMaterial({ map: layout, roughness: 0.14, metalness: 0, transparent: true, envMapIntensity: 0.15 });
+  const floor = new THREE.MeshStandardMaterial({ map: layout, roughness: 0.14, metalness: 0, transparent: true });
   floor.onBeforeCompile = (sh) => {
     sh.uniforms.uVein = { value: veins };
     sh.uniforms.uColZ = { value: new THREE.Vector4(...L.colZ) };

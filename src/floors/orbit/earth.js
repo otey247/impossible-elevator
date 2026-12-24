@@ -286,7 +286,7 @@ export function buildEarth(space, maps, quality) {
         }
         gl_FragColor = vec4(max(col, 0.0), 1.0);
       }`,
-    side: THREE.BackSide, depthWrite: false, depthTest: false, fog: false,
+    side: THREE.BackSide, depthWrite: false, fog: false,
   });
   const sky = new THREE.Mesh(new THREE.SphereGeometry(3000, 32, 16), material);
   sky.frustumCulled = false;
