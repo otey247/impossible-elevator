@@ -102,6 +102,19 @@ export function buildStation(world, mats, lite = false) {
     K.add(mats.cable, new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V3(2.2, 0.48, -3.95), V3(2.36, 0.62, -4.1), V3(2.5, 0.55, -4.35), V3(2.58, 0.7, bz0)]), 24, 0.006, 6));
   }
 
+  { // what people leave: straps on the rail, the checklist, cable ties, a tag nobody has removed; screws, scuffs and a plate on the gate
+    const strap = (x, z, turn, w = 0.045) => { const at = (...q) => M(x, RAIL, z, 0, turn, 0).multiply(M(...q)); K.add(mats.strap, new THREE.TorusGeometry(0.0235, 0.0045, 5, 18).scale(1, 1, w / 0.009), at()); K.add(mats.strap, soft(0.004, 0.13, w, 0.002, 1), at(0.024, -0.075, 0, 0, 0, 0.10)); K.add(mats.alu, soft(0.012, 0.022, w + 0.012, 0.003, 1), at(0.030, -0.115, 0, 0, 0, 0.10)); };
+    strap(-1.05, bz0, PI / 2); strap(-0.93, bz0, PI / 2 + 0.05); strap(bx1, -2.75, 0); strap(bx0, -3.1, PI);
+    const card = M(-1.5, 0.80, bz0 + 0.07, -0.16, PI, 0.10); // floats at the end of a string
+    K.add(mats.white, soft(0.142, 0.272, 0.004, 0.002, 1), card.clone()); K.decal('card', 0.14, card.clone().multiply(M(0, 0, -0.0035, 0, PI, 0))); K.decal('card', 0.14, card.clone().multiply(M(0, 0, 0.0035)));
+    K.add(mats.cable, new THREE.TubeGeometry(new THREE.CatmullRomCurve3([V3(0, 0.13, 0).applyMatrix4(card), V3(-1.47, 0.97, bz0 + 0.04), V3(-1.42, 0.99, bz0 + 0.05), V3(-1.40, RAIL, bz0)]), 14, 0.0022, 5)); K.add(mats.cable, new THREE.TorusGeometry(0.021, 0.0022, 5, 16), M(-1.40, RAIL, bz0, 0, PI / 2, 0));
+    const tag = M(bx1 - 0.03, 0.74, -1.62, 0.10, -PI / 2 - 0.2, 0.22); K.add(mats.red, box(0.09, 0.18, 0.002), tag.clone()); K.decal('tag', 0.088, tag.clone().multiply(M(0, 0, 0.0025)), 0.176); K.decal('tag', 0.088, tag.clone().multiply(M(0, 0, -0.0025, 0, PI, 0)), 0.176);
+    for (const [x, y, z, turn] of [[1.86, 0.62, bz0 + 0.058, 0.3], [1.90, 0.26, bz0 + 0.056, -0.2], [2.5, 0.022, -3.0, PI / 2], [2.5, 0.022, -2.0, PI / 2], [2.5, 0.022, -1.1, PI / 2]]) { K.add(mats.dark, new THREE.TorusGeometry(0.014, 0.0028, 5, 12), M(x, y, z, turn === PI / 2 ? 0 : PI / 2, 0, turn === PI / 2 ? 0 : turn)); K.add(mats.dark, box(0.003, 0.034, 0.005), M(x + 0.016, y + 0.012, z, 0.4, 0, -0.9)); }
+    const face = -0.3425, on = (x, y, turn = 0) => M(x, y, face, 0, PI, 0).multiply(M(0, 0, 0, 0, 0, turn));
+    K.decal('plate', 0.30, on(0.79, 1.62, 0.006)); K.decal('serial', 0.42, on(0.78, 2.70)); K.decal('hazard', 0.52, on(-0.785, 0.13), 0.05); K.decal('hazard', 0.52, on(0.785, 0.13), 0.05);
+    for (const s of [-1, 1]) for (const [x, y] of [[0.56, 0.24], [1.03, 0.24], [0.56, 1.0], [1.03, 1.0], [0.56, 1.95], [1.03, 1.95], [0.56, 2.80], [1.03, 2.80]]) K.bolt(V3(s * x, y, face), V3(0, 0, -1), 0.0085);
+  }
+
   /* ---------------- pressurised modules ---------------- */
   const LY = 2.5, LZ = 9.0, windows = [], F = PI; // F: the side of a module that looks at the platform
   module(K, M(-9, LY, LZ), 2.2, [['hull', 2.5], ['quilt', 5], ['hull', 3], ['quilt', 5], ['hull', 2.5]], { ends: [2, 2], lines: [F - 0.45, F - 1.15, F + 0.35, F - 1.8], harness: [F - 0.78, F + 0.62] });

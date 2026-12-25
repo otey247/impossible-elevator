@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clipShader } from '../common.js';
+import { CAR_GLSL, carUniforms } from './car.js';
 
 /*
  * Earth, its air and the sky behind it.
@@ -10,7 +11,8 @@ import { clipShader } from '../common.js';
  * where the visitor stands, so the planet never slides about as they walk.
  *
  * Ground maps cover the strip the station flies over (scripts/bake/orbit/earth.py): the first
- * axis runs along the track, the second across it.
+ * axis runs along the track, the second across it. A small map of the whole planet takes over
+ * outside the strip, which only shows when the Earth is seen from much further away (stage.js).
  */
 
 export const R = 6371, ALT = 400, TOP = R + 100; // km
@@ -98,58 +100,81 @@ export const FAR_VS = /* glsl */`
     gl_Position = projectionMatrix * mvPosition;
   }`;
 
-/** Height in km at which a ray passes the ground (negative = it hits). Needs uniform vec3 uUp. */
+/** Height in km at which a ray passes the ground (negative = it hits). uUp: from the centre of the Earth to the eye, uEye km away. */
 export const PASS_GLSL = /* glsl */`
-  float passHeight(vec3 d) { return dot(d, uUp) < 0.0 ? ${(R + ALT).toFixed(1)} * length(cross(d, uUp)) - ${R.toFixed(1)} : 1e4; }`;
+  uniform vec3 uUp; uniform float uEye;
+  float passHeight(vec3 d) { return dot(d, uUp) < 0.0 ? uEye * length(cross(d, uUp)) - ${R.toFixed(1)} : 1e4; }`;
 
 /**
  * `space` = { up, fwd, right }: the station's frame over the Earth, as world directions.
- * `maps` = baked textures { ground, relief, lights, clouds, milky }.
+ * `over` = { up, eye }: uniforms for where the eye is, as a direction from the centre of the Earth and km from it.
+ * `maps` = baked textures { strip, tint, globe, milky, car }.
  */
-export function buildEarth(space, maps, quality) {
+export function buildEarth(space, over, maps, quality) {
   const steps = quality === 'high' ? { relief: 9, shade: 4, shadow: 5, air: 8, limb: 14 } : { relief: 5, shade: 2, shadow: 3, air: 5, limb: 10 };
   const uniforms = {
-    tGround: { value: maps.ground }, tRelief: { value: maps.relief }, tLights: { value: maps.lights }, tClouds: { value: maps.clouds }, tMilky: { value: maps.milky },
+    tStrip: { value: maps.strip }, tTint: { value: maps.tint }, tGlobe: { value: maps.globe }, tMilky: { value: maps.milky }, ...carUniforms(maps.car),
     tDetail: { value: detailTexture() }, tAir: { value: airTable() },
-    uUp: { value: space.up }, uFwd: { value: space.fwd }, uRight: { value: space.right },
+    uUp: over.up, uEye: over.eye, uTop: { value: space.up }, uFwd: { value: space.fwd }, uRight: { value: space.right },
     uTravel: { value: 0 }, uDrift: { value: 0 },
     uLight: { value: new THREE.Vector3(0, 0, -1) }, uGlint: { value: new THREE.Vector3(0, 0, -1) }, uSun: { value: new THREE.Vector3(0, 0, -1) }, uMoon: { value: new THREE.Vector3(0, 1, 0) },
-    uCore: { value: new THREE.Vector3() }, uPole: { value: new THREE.Vector3() }, uSunColor: { value: new THREE.Color(1, 1, 1) }, uSunSize: { value: 0.0052 }, uDay: { value: 11 }, uStars: { value: 0.16 }, uAir: { value: 0.74 },
+    uCore: { value: new THREE.Vector3() }, uPole: { value: new THREE.Vector3() }, uSunColor: { value: new THREE.Color(1, 1, 1) }, uSunSize: { value: 0.0052 }, uDay: { value: 11 }, uStars: { value: 0.16 }, uAir: { value: 0.74 }, uTint: { value: new THREE.Color(1, 1, 1) }, uDisc: { value: 1 }, uBeyond: { value: 0 }, uRoom: { value: 0 }, uFar: { value: 0 },
   };
   const { a0, a1, c0, c1 } = STRIP;
   const material = clipShader({
     uniforms,
     vertexShader: FAR_VS,
     fragmentShader: /* glsl */`
-      uniform sampler2D tGround, tRelief, tLights, tClouds, tMilky, tDetail, tAir;
-      uniform vec3 uCore, uPole, uUp, uFwd, uRight, uLight, uGlint, uSun, uMoon, uSunColor;
-      uniform float uAir; uniform float uTravel, uDrift, uSunSize, uDay, uStars;
+      uniform sampler2D tStrip, tTint, tGlobe, tMilky, tDetail, tAir;
+      uniform vec3 uCore, uPole, uTop, uFwd, uRight, uLight, uGlint, uSun, uMoon, uSunColor, uTint;
+      uniform float uAir, uTravel, uDrift, uSunSize, uDay, uStars, uDisc, uBeyond, uRoom, uFar;
       varying vec3 vDir;
-      const float RE = ${R.toFixed(1)}, EYE = ${(R + ALT).toFixed(1)}, SHELL = ${TOP.toFixed(1)}, PI = 3.14159265;
+      const float RE = ${R.toFixed(1)}, SHELL = ${TOP.toFixed(1)}, PI = 3.14159265;
       const vec3 BETA_R = vec3(${BETA_R}), BETA_O = vec3(${BETA_O}); const float BETA_M = ${BETA_M};
       ${PASS_GLSL}
 
       // places on the ground are kilometres along and across the track
-      vec2 track(vec3 n) { return vec2(atan(dot(n, uFwd), dot(n, uUp)) + uTravel, asin(clamp(dot(n, uRight), -1.0, 1.0))) * RE; }
+      vec2 track(vec3 n) { return vec2(atan(dot(n, uFwd), dot(n, uTop)) + uTravel, asin(clamp(dot(n, uRight), -1.0, 1.0))) * RE; }
       const vec2 KM0 = vec2(${(a0 * DEG * R).toFixed(2)}, ${(c0 * DEG * R).toFixed(2)}), PER_KM = 1.0 / vec2(${((a1 - a0) * DEG * R).toFixed(2)}, ${((c1 - c0) * DEG * R).toFixed(2)});
       vec2 gx, gy; // how the ground moves under one pixel, kept from before any branching
-      float map(sampler2D t, vec2 km) { return textureGrad(t, (km - KM0) * PER_KM, gx * PER_KM, gy * PER_KM).r; }
+      /** How much of the fine maps is left here: all of it, except past the edges of the strip. */
+      float within(vec2 uv) { vec2 e = min(uv, 1.0 - uv); return smoothstep(0.0, 0.02, min(e.x, e.y)); }
+      const vec2 ROUND = vec2(${(1 / (2 * Math.PI * R)).toExponential(6)}, ${(1 / (Math.PI * R)).toExponential(6)});
+      vec2 half2(vec2 km) { vec2 uv = km * ROUND + 0.5; return vec2(uv.x, clamp(uv.y, 0.002, 0.998) * 0.5); }
+      vec4 wide(vec2 km, float lower) { return textureGrad(tGlobe, half2(km) + vec2(0.0, lower * 0.5), gx * ROUND * vec2(1.0, 0.5), gy * ROUND * vec2(1.0, 0.5)); }
+      // brightness of the ground, relief, cloud, city lights
+      vec4 strip(vec2 uv) { return textureGrad(tStrip, uv, gx * PER_KM, gy * PER_KM); }
+      vec3 groundAt(vec2 km, out float rel) {
+        vec2 uv = (km - KM0) * PER_KM; float k = within(uv); vec3 c = vec3(0.0); rel = 0.0;
+        if (k > 0.0) { vec4 s = strip(uv); c = textureGrad(tTint, uv, gx * PER_KM, gy * PER_KM).rgb; c = pow(c * min(s.r / max(dot(c, vec3(0.299, 0.587, 0.114)), 0.02), 3.0), vec3(2.2)); rel = s.g; }
+        if (k < 1.0) { vec3 g = wide(km, 0.0).rgb; c = mix(pow(g, vec3(2.2)), c, k); rel = mix(g.b > g.r * 1.25 ? 0.0 : 0.65, rel, k); }
+        return c;
+      }
       vec3 detail(vec2 km, float size) { return textureGrad(tDetail, km / size, gx / size, gy / size).rgb; }
 
       vec3 sunlight(float h, float mu) {
-        return texture2D(tAir, vec2((mu - ${LUT.mu0.toFixed(2)}) / ${(LUT.mu1 - LUT.mu0).toFixed(2)} * ${((LUT.w - 1) / LUT.w).toFixed(5)} + ${(0.5 / LUT.w).toFixed(5)}, sqrt(clamp(h, 0.0, 100.0) * 0.01) * ${((LUT.h - 1) / LUT.h).toFixed(5)} + ${(0.5 / LUT.h).toFixed(5)})).rgb;
+        return texture2D(tAir, vec2((mu - ${LUT.mu0.toFixed(2)}) / ${(LUT.mu1 - LUT.mu0).toFixed(2)} * ${((LUT.w - 1) / LUT.w).toFixed(5)} + ${(0.5 / LUT.w).toFixed(5)}, sqrt(clamp(h, 0.0, 100.0) * 0.01) * ${((LUT.h - 1) / LUT.h).toFixed(5)} + ${(0.5 / LUT.h).toFixed(5)})).rgb * uTint;
       }
-      float cloudAt(vec2 km) { return map(tClouds, km - vec2(uDrift, uDrift * 0.4)); }
+      float cloudAt(vec2 km) { km -= vec2(uDrift, uDrift * 0.4); vec2 uv = (km - KM0) * PER_KM; float k = within(uv); return (k > 0.0 ? strip(uv).b * k : 0.0) + (k < 1.0 ? wide(km, 1.0).r * (1.0 - k) : 0.0); }
+      float townsAt(vec2 km) { vec2 uv = (km - KM0) * PER_KM; float k = within(uv); return (k > 0.0 ? strip(uv).a * k : 0.0) + (k < 1.0 ? wide(km, 1.0).g * (1.0 - k) : 0.0); }
       float topOf(float d) { return d < 0.03 ? 0.0 : 0.8 + 11.0 * d * d * (1.5 - 0.5 * d); } // thick cloud is tall cloud
+
+      /** The painted sky: the Milky Way behind the stars. */
+      vec3 night(vec3 d) {
+        vec3 g = vec3(dot(d, uCore), dot(d, uPole), dot(d, cross(uCore, uPole)));
+        return textureLod(tMilky, vec2(atan(g.z, g.x) / (2.0 * PI) + 0.5, asin(clamp(g.y, -1.0, 1.0)) / ${(105 * DEG).toFixed(5)} + 0.5), 0.0).rgb * uStars;
+      }
+      ${CAR_GLSL}
 
       void main() {
         vec3 D = normalize(vDir);
-        float down = -dot(D, uUp), pass = EYE * length(cross(D, uUp)); // closest approach to the centre
+        float fine = length(fwidth(D)) * 0.7;
+        float down = -dot(D, uUp), pass = uEye * length(cross(D, uUp)); // closest approach to the centre
         float alt = down > 0.0 ? pass - RE : 1e4;
         float width = max(fwidth(alt), 0.05);
         // keep the ground position continuous past the edge so texture filtering has something to hold on to
-        float bg = min(pass, RE * 0.999995), tg = EYE * abs(down) - sqrt(RE * RE - bg * bg);
-        vec3 N = normalize(uUp * EYE + D * tg);
+        float bg = min(pass, RE * 0.999995), tg = uEye * abs(down) - sqrt(RE * RE - bg * bg);
+        vec3 N = normalize(uUp * uEye + D * tg);
         vec2 km = track(N);
         gx = dFdx(km); gy = dFdy(km);
         float longest = max(length(gx), length(gy)); if (longest > 900.0) { gx *= 900.0 / longest; gy *= 900.0 / longest; }
@@ -159,14 +184,13 @@ export function buildEarth(space, maps, quality) {
 
         /* ---------- beyond the Earth ---------- */
         if (onGround < 1.0) {
-          vec3 g = vec3(dot(D, uCore), dot(D, uPole), dot(D, cross(uCore, uPole)));
-          vec3 mw = textureLod(tMilky, vec2(atan(g.z, g.x) / (2.0 * PI) + 0.5, asin(clamp(g.y, -1.0, 1.0)) / ${(105 * DEG).toFixed(5)} + 0.5), 0.0).rgb;
-          col += mw * uStars * smoothstep(10.0, 90.0, alt);
+          if (uBeyond > 0.0) col += beyond(D, fine, fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))));
+          else col += night(D) * smoothstep(10.0, 90.0, alt);
           float off = acos(clamp(dot(D, uSun), -1.0, 1.0)), r = off / uSunSize;
-          col += uSunColor * 90.0 * (1.0 - smoothstep(0.9, 1.1, r)) * (0.55 + 0.45 * sqrt(max(1.0 - r * r, 0.0)));
+          col += uSunColor * uDisc * 90.0 * (1.0 - smoothstep(0.9, 1.1, r)) * (0.55 + 0.45 * sqrt(max(1.0 - r * r, 0.0)));
         }
 
-        float tEnd = EYE * down + sqrt(max(SHELL * SHELL - pass * pass, 0.0));
+        float tEnd = uEye * down + sqrt(max(SHELL * SHELL - pass * pass, 0.0));
         /* ---------- ground, sea and cloud ---------- */
         if (onGround > 0.0) {
           vec3 ea = normalize(cross(uRight, N)), ec = normalize(uRight - N * dot(uRight, N)); // along and across the track
@@ -192,8 +216,7 @@ export function buildEarth(space, maps, quality) {
 
           vec3 surface = vec3(0.0);
           if (cloud < 0.995) {
-            vec3 albedo = textureGrad(tGround, (km - KM0) * PER_KM, gx * PER_KM, gy * PER_KM).rgb;
-            float rel = map(tRelief, km);
+            float rel; vec3 albedo = groundAt(km, rel);
             float sea = 1.0 - smoothstep(0.10, 0.27, rel);
             float tilt = (max(rel, 0.30) - 0.65) / 0.35;
             vec3 m1 = detail(km, 90.0), m2 = detail(km.yx, 19.0);
@@ -225,11 +248,12 @@ export function buildEarth(space, maps, quality) {
             // towns
             float night = 1.0 - smoothstep(-0.10, 0.03, mu);
             if (night > 0.0) {
-              float l = map(tLights, km); l *= l;
+              float l = townsAt(km); l *= l;
               float spark = 0.45 + 1.4 * m2.r * m2.r * 1.6;
               vec3 lamp = mix(vec3(1.0, 0.42, 0.10), vec3(1.0, 0.78, 0.50), smoothstep(0.02, 0.7, l));
-              surface += lamp * l * mix(1.0, spark, clamp(1.4 - longest * 0.25, 0.0, 1.0)) * night * 7.0;
+              surface += lamp * l * mix(1.0, spark, clamp(1.4 - longest * 0.25, 0.0, 1.0)) * night * (7.0 + 30.0 * uFar);
             }
+            surface += (albedo + vec3(0.02, 0.05, 0.10)) * uRoom * (vec3(0.10, 0.12, 0.17) + vec3(0.62, 0.42, 0.25) * max(-N.z, 0.0) + vec3(0.30, 0.19, 0.10) * max(-N.y, 0.0)); // light from the walls and the floor of the car
           }
           if (cloud > 0.0) {
             // light on the cloud: what stands between it and the sun, and which way its face leans
@@ -246,7 +270,8 @@ export function buildEarth(space, maps, quality) {
             vec3 c = sun * (lit * face * clamp(muC * 2.3 + 0.03, 0.0, 0.70)) * 1.15 + vec3(0.34, 0.48, 0.85) * dusk * uDay * 0.040 * (0.6 + 0.4 * lit);
             c += vec3(0.30, 0.44, 0.78) * 0.060 * max(dot(N, uMoon), 0.0) * (0.35 + 0.65 * face) * (1.0 - dusk);
             float night = 1.0 - smoothstep(-0.10, 0.03, mu);
-            if (night > 0.0) { float l = textureLod(tLights, (km - KM0) * PER_KM, 5.0).r; c += vec3(1.0, 0.52, 0.18) * l * l * night * 1.6; } // towns glowing through
+            if (night > 0.0) { float l = textureLod(tStrip, (km - KM0) * PER_KM, 5.0).a; c += vec3(1.0, 0.52, 0.18) * l * l * night * 1.6; } // towns glowing through
+            c += 0.45 * uRoom * (vec3(0.10, 0.12, 0.17) + vec3(0.62, 0.42, 0.25) * max(-N.z, 0.0) + vec3(0.30, 0.19, 0.10) * max(-N.y, 0.0));
             surface = mix(surface, c, cloud);
           }
           col = mix(col, surface, onGround);
@@ -256,7 +281,7 @@ export function buildEarth(space, maps, quality) {
         /* ---------- the air ---------- */
         if (pass < SHELL && down > 0.0) {
           bool ground = onGround > 0.5;
-          float t0 = max(EYE * down - sqrt(max(SHELL * SHELL - pass * pass, 0.0)), 0.0);
+          float t0 = max(uEye * down - sqrt(max(SHELL * SHELL - pass * pass, 0.0)), 0.0);
           float muView = dot(D, uLight), muSun = dot(D, uSun);
           float rayleigh = 0.0597 * (1.0 + muView * muView);
           float mie = 0.0796 * (1.0 - 0.62) / pow(1.0 + 0.6 - 1.55 * muSun, 1.5) + 0.02;
@@ -266,21 +291,23 @@ export function buildEarth(space, maps, quality) {
             float x = (float(i) + 0.5) / float(n), x1 = (float(i) + 1.0) / float(n);
             float y = ground ? 1.0 - (1.0 - x) * (1.0 - x) : x, y1 = ground ? 1.0 - (1.0 - x1) * (1.0 - x1) : x1;
             float ds = (y1 - last) * (tEnd - t0); last = y1;
-            vec3 p = uUp * EYE + D * (t0 + (tEnd - t0) * y); float r = length(p), h = max(r - RE, 0.0);
+            vec3 p = uUp * uEye + D * (t0 + (tEnd - t0) * y); float r = length(p), h = max(r - RE, 0.0);
             float dr = exp(-h / 8.0), dm = exp(-h / 1.2);
             vec3 ext = BETA_R * dr + BETA_M * dm + BETA_O * max(0.0, 1.0 - abs(h - 25.0) / 15.0);
             depth += ext * ds * 0.5;
-            vec3 s = sunlight(h, dot(p, uLight) / r);
+            vec3 s = sunlight(h, dot(p, uLight) / r) / sqrt(uTint); // the air keeps more of its own blue than the ground does
             // light that has already bounced once keeps the twilight blue
             vec3 again = vec3(0.026, 0.046, 0.082) * smoothstep(-0.13, 0.24, dot(p, uLight) / r);
             glow += exp(-depth) * (s * (BETA_R * dr * rayleigh * 1.2 + BETA_M * 0.45 * dm * mie) + again * (BETA_R * dr + BETA_M * dm * 0.6)) * ds;
             depth += ext * ds * 0.5;
           }
           col = col * exp(-depth) + glow * uDay * uAir;
+          float skin = pow(clamp(pass / RE, 0.0, 1.0), 26.0) * (1.0 - smoothstep(0.0, 70.0, alt)); // the room behind shines through the air all the way round
+          col += uRoom * vec3(0.16, 0.34, 0.80) * skin * (0.8 + 0.5 * dot(normalize(cross(uUp, cross(D, uUp))), vec3(0.0, 1.0, 0.0)));
         }
         // night airglow: a thin green skin 95 km up, gold beneath it
         if (down > 0.0 && alt > 0.0) {
-          vec3 e = normalize(uUp * EYE + D * EYE * down);
+          vec3 e = normalize(uUp * uEye + D * uEye * down);
           float dark = 1.0 - smoothstep(-0.16, 0.04, dot(e, uLight));
           col += (vec3(0.16, 0.34, 0.12) * exp(-pow((alt - 92.0) / 9.0, 2.0)) + vec3(0.10, 0.11, 0.05) * smoothstep(0.0, 60.0, alt) * (1.0 - smoothstep(80.0, 104.0, alt)) * 0.35) * 0.10 * dark;
         }

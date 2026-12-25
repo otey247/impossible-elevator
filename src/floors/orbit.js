@@ -5,14 +5,19 @@ import { loadTextures } from '../core/assets.js';
 import { settings } from '../core/settings.js';
 import { buildEarth, sunThroughAir, LIMB, R, ALT } from './orbit/earth.js';
 import { buildStars, buildGlare, buildMoon, buildAurora, GALAXY } from './orbit/sky.js';
-import { stationMaterials } from './orbit/kit.js';
+import { stationMaterials, worn } from './orbit/kit.js';
 import { buildStation } from './orbit/station.js';
 import { buildDebris, buildSparkles } from './orbit/props.js';
 import { setupOrbitAudio } from './orbit/sound.js';
+import { packStrip } from './orbit/maps.js';
+import { stageSky } from './orbit/stage.js';
 import groundUrl from '../assets/orbit/ground.webp?url';
 import reliefUrl from '../assets/orbit/relief.webp?url';
 import lightsUrl from '../assets/orbit/lights.webp?url';
 import cloudsUrl from '../assets/orbit/clouds.webp?url';
+import tintUrl from '../assets/orbit/tint.webp?url';
+import globeUrl from '../assets/orbit/globe.webp?url';
+import carUrl from '../assets/orbit/car.webp?url';
 import milkyUrl from '../assets/orbit/milky.webp?url';
 import moonUrl from '../assets/orbit/moon.webp?url';
 import quiltUrl from '../assets/orbit/quilt.webp?url';
@@ -25,15 +30,17 @@ export const meta = { id: '12', label: '12', level: 12, name: 'Low Orbit', subti
 const DEG = Math.PI / 180;
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 
-export async function load({ quality }) {
-  const map = { srgb: false, flipY: false, aniso: 16 }, tile = { srgb: false, repeat: true, aniso: 8 };
+export async function load({ renderer, quality }) {
+  const map = { srgb: false, flipY: false, mips: false }, tile = { srgb: false, repeat: true, aniso: 8 };
   const t = await loadTextures({
-    ground: [groundUrl, { ...map, srgb: true }], relief: [reliefUrl, map], lights: [lightsUrl, map], clouds: [cloudsUrl, map],
+    ground: [groundUrl, map], relief: [reliefUrl, map], lights: [lightsUrl, map], clouds: [cloudsUrl, map],
+    tint: [tintUrl, { ...map, mips: true, aniso: 16 }], globe: [globeUrl, { ...map, mips: true, repeat: true, aniso: 16 }], car: [carUrl, { flipY: false }],
     milky: [milkyUrl, { mips: false, repeat: true }], moon: [moonUrl, {}],
     quilt: [quiltUrl, tile], hull: [hullUrl, tile], foil: [foilUrl, tile], deck: [deckUrl, tile],
   });
-  for (const k of ['relief', 'lights', 'clouds']) t[k].format = THREE.RedFormat; // one channel: a quarter of the memory
-  if (quality !== 'high') for (const k of ['ground', 'relief', 'lights', 'clouds']) t[k].image = halved(t[k].image);
+  for (const k of ['ground', 'relief', 'lights', 'clouds']) t[k].format = THREE.RedFormat;
+  t.strip = packStrip(renderer, t, quality);
+  for (const k of quality === 'high' ? ['hull', 'tint', 'milky'] : ['quilt', 'hull', 'deck', 'tint', 'milky']) t[k].image = halved(t[k].image);
   return t;
 }
 
@@ -64,7 +71,8 @@ export function create(ctx) {
   const heading = (az, el, out = new THREE.Vector3()) => out.copy(fwd).multiplyScalar(Math.cos(az * DEG)).addScaledVector(right, Math.sin(az * DEG)).multiplyScalar(Math.cos(el * DEG)).addScaledVector(up, Math.sin(el * DEG));
   const limb = -LIMB / DEG;
 
-  const earth = buildEarth(space, ctx.assets, ctx.quality);
+  const over = { up: { value: up.clone() }, eye: { value: R + ALT } }; // the eye, from the centre of the Earth: it leaves the station's place only while the sky is open
+  const earth = buildEarth(space, over, ctx.assets, ctx.quality);
   const EU = earth.uniforms;
   heading(168, 34, EU.uMoon.value);
   EU.uCore.value.copy(GALAXY.centre); EU.uPole.value.copy(GALAXY.pole).addScaledVector(GALAXY.centre, -GALAXY.pole.dot(GALAXY.centre)).normalize();
@@ -83,11 +91,13 @@ export function create(ctx) {
     return e;
   };
   place(0);
-  const stars = buildStars(up, ctx.quality === 'high' ? 11000 : 6000);
+  const stars = buildStars(over, EU, ctx.quality === 'high' ? 11000 : 6000);
   const glare = buildGlare();
   const moon = buildMoon(ctx.assets.moon, EU.uMoon.value, EU.uSun.value);
-  const aurora = buildAurora(space, EU.uLight.value);
+  const aurora = buildAurora(space, over, EU.uLight.value);
   world.add(earth.sky, stars, moon, aurora.mesh, glare);
+  const stage = stageSky(world, { space, over, EU, stars: stars.material.uniforms, aurora: aurora.uniforms });
+  world.moment = stage.moment;
 
   const env = buildEnvironment(space, EU.uLight.value, EU.uSun.value);
   world.scene.environment = env;
@@ -121,7 +131,7 @@ export function create(ctx) {
 
   /* ---------------- gate + doorway to floor 9 ---------------- */
   // low, hard sunlight turns polished stone and steel into mirrors, so this gate has a satin finish
-  const satin = new THREE.MeshStandardMaterial({ color: 0x4a4d52, metalness: 0.4, roughness: 0.85, envMap: env }), ceramic = new THREE.MeshStandardMaterial({ color: 0x17181b, roughness: 0.62, envMap: env }), brass = new THREE.MeshStandardMaterial({ color: 0xa87a38, metalness: 0.75, roughness: 0.72, envMap: env });
+  const satin = worn(new THREE.MeshStandardMaterial({ color: 0x4a4d52, metalness: 0.4, roughness: 0.85, envMap: env })), ceramic = worn(new THREE.MeshStandardMaterial({ color: 0x1b1c1f, roughness: 0.56, envMap: env }), { grime: 0.26, scratch: 0.3, touch: 0.42, tiles: 0.8 }), brass = worn(new THREE.MeshStandardMaterial({ color: 0x9a6f34, metalness: 0.85, roughness: 0.58, envMap: env }), { grime: 0.65, scratch: 0.6 });
   world.landing = createLanding(world, new THREE.Matrix4(), { label: meta.label, doorMat: satin, frameMat: ceramic, trimMat: brass });
   const doorAnchor = new THREE.Matrix4().makeRotationY(-Math.PI / 2).setPosition(-17.2, 0, 3.1);
   world.links = [{ to: '9', anchor: doorAnchor, style: { frameMat: mats.white } }];
@@ -144,6 +154,8 @@ export function create(ctx) {
   const _v = new THREE.Vector3(), _cp = new THREE.Vector3(), sunDir = EU.uSun.value;
   const sunT = new THREE.Color(), dawn = new THREE.Color(), air = [0, 0, 0], white = new THREE.Color(1, 1, 1);
   let flareBase = 0;
+  const lampDir = new THREE.Vector3(), LAMPLIGHT = new THREE.Color(1.0, 0.66, 0.36), spill = world.spill.clone(), spillK = world.spillIntensity;
+  const metals = [...Object.values(mats), satin, ceramic, brass].filter((m) => m.envMap); let reflect = 1;
 
   // flare occlusion is evaluated per rendered camera (direct view and through portals)
   const ray = new THREE.Ray();
@@ -183,7 +195,7 @@ export function create(ctx) {
     lastSeen = info.time;
     localT += dt;
     const T = localT;
-    const e = place(T);
+    const e = place(T), sky = stage.pose(dt), swap = sky.lamp / (sky.lamp + sky.sun * 0.6 + 1e-4);
     EU.uDrift.value = T * 0.02;
     sunThroughAir(ALT, Math.sin((limb + e) * DEG), air);
     sunT.setRGB(air[0], air[1], air[2]);
@@ -192,16 +204,21 @@ export function create(ctx) {
     EU.uSunColor.value.copy(sunT);
     aurora.update(settings.calm ? t * 0.4 : t);
     glare.material.uniforms.uDir.value.copy(sunDir);
-    flareBase = Math.min(1, lum * 1.3 + 0.1);
+    flareBase = Math.min(1, lum * 1.3 + 0.1) * sky.sun;
     glare.material.uniforms.uCol.value.copy(sunT).lerp(white, 0.3);
     const tg = _v.set(1, 0, 0).cross(sunDir).normalize().multiplyScalar(0.006);
     sampleDirs[0].copy(sunDir);
     sampleDirs[1].copy(sunDir).add(tg); sampleDirs[2].copy(sunDir).sub(tg);
     tg.cross(sunDir);
     sampleDirs[3].copy(sunDir).add(tg); sampleDirs[4].copy(sunDir).sub(tg);
-    sun.position.copy(sun.target.position).addScaledVector(sunDir, 80);
-    sun.color.copy(sunT).lerp(white, 0.15).multiply(dawn.setRGB(1, 0.80 + 0.15 * day, 0.56 + 0.32 * day)); // gold at first, then nearly white
-    sun.intensity = 4.2 * Math.min(1, lum * 1.3 + 0.08);
+    lampDir.copy(sunDir); if (swap > 0) lampDir.lerp(stage.lampAt(_v), swap).normalize(); // one light does for both: the sun, and the lamps of the car behind the sky
+    sun.position.copy(sun.target.position).addScaledVector(lampDir, 80);
+    sun.color.copy(sunT).lerp(white, 0.15).multiply(dawn.setRGB(1, 0.80 + 0.15 * day, 0.56 + 0.32 * day)).lerp(LAMPLIGHT, swap); // gold at first, then nearly white
+    sun.intensity = 4.2 * Math.min(1, lum * 1.3 + 0.08) * sky.sun + 3.4 * sky.lamp;
+    earthshine.intensity = 1.25 * (1 - 0.7 * sky.away) * (0.45 + 0.55 * Math.max(sky.sun, sky.lamp));
+    world.spill.copy(spill).lerp(LAMPLIGHT, sky.open); world.spillIntensity = spillK * (0.35 + 0.65 * sky.sun) + 1.3 * sky.lamp;
+    const shine = 0.35 + 0.65 * sky.sun; // what metal mirrors has the sun in it
+    if (Math.abs(shine - reflect) > 0.01 || (shine === 1) !== (reflect === 1)) { reflect = shine; for (const m of metals) m.envMapIntensity = shine; }
     sparkles.material.uniforms.uTime.value = t;
     sparkles.material.uniforms.uSun.value.copy(sunDir);
     st.navPoints.material.uniforms.uTime.value = settings.calm ? t * 0.35 : t;
