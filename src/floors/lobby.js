@@ -3,7 +3,8 @@ import { World } from '../core/world.js';
 import { createLanding } from '../core/landing.js';
 import { lobbyMaterials, blobMaterial } from './lobby/materials.js';
 import { buildInterior, L } from './lobby/interior.js';
-import { buildStreet, rainGlassMaterial, STREET } from './lobby/street.js';
+import { buildStreet, loadStreet, rainGlassMaterial } from './lobby/street.js';
+import { stageFold } from './lobby/fold.js';
 import { lobbySound } from './lobby/sound.js';
 import { dialAngle } from './lobby/textures.js';
 import { M } from './lobby/kit.js';
@@ -25,7 +26,10 @@ export const meta = { id: 'L', label: 'L', level: 1, name: 'The Lobby', subtitle
  */
 const GRID = { min: [-8.6, 0.3, -20.6], max: [8.6, 7.2, -0.4], res: [14, 7, 16], from: [0, 2.6, -8.6], far: 70 };
 
-export const load = async () => ({ light: await loadBytes(lightUrl) });
+export async function load() {
+  const [light, street] = await Promise.all([loadBytes(lightUrl), loadStreet()]);
+  return { light, street };
+}
 
 export function create(ctx) {
   const world = new World(meta.id, {
@@ -44,8 +48,7 @@ export function create(ctx) {
   const blob = blobMaterial();
   const interior = buildInterior(world, mats, { blob });
   const { animated: A } = interior;
-  const street = buildStreet(world, {});
-  const S = street.anim;
+  const street = buildStreet(world, { renderer: ctx.renderer, assets: ctx.assets.street, quality: ctx.quality });
 
   /* ---------------- rain-streaked glass in the window openings ---------------- */
   const glassMat = rainGlassMaterial();
@@ -139,9 +142,9 @@ export function create(ctx) {
   /* ---------------- the air: smoke and polish, lit by the chandelier and by the city through the sunburst window ---------------- */
   world.volume = {
     light: moon, far: 34, steps: 26,
-    uniforms: { uLamp: { value: chLight.position }, uSunDir: { value: moon.position.clone().sub(moon.target.position).normalize() }, uTime: { value: 0 } },
+    uniforms: { uLamp: { value: chLight.position }, uSunDir: { value: moon.position.clone().sub(moon.target.position).normalize() }, uTime: { value: 0 }, uCity: { value: 1 } }, // uCity: how much of the city's glow gets in
     glsl: /* glsl */`
-      uniform vec3 uLamp, uSunDir; uniform float uTime;
+      uniform vec3 uLamp, uSunDir; uniform float uTime, uCity;
       float smoke(vec3 p) {
         p += vec3(uTime * 0.05, -uTime * 0.02, uTime * 0.03);
         return 0.75 + 0.35 * sin(p.x * 0.9 + 1.7 * sin(p.z * 0.6 + p.y * 0.5)) * sin(p.y * 1.3 - p.z * 0.4 + 1.3 * sin(p.x * 0.5));
@@ -152,7 +155,7 @@ export function create(ctx) {
         vec3 toLamp = uLamp - p; float r2 = dot(toLamp, toLamp);
         vec3 lamp = vec3(1.0, 0.66, 0.36) * 2.6 / (r2 + 0.9);
         float c = dot(dir, uSunDir), phase = 0.35 + 2.4 * pow(max(c, 0.0), 6.0);
-        vec3 city = mix(vec3(0.42, 0.62, 1.2), vec3(1.0, 0.42, 0.75), smoothstep(0.0, 3.2, abs(p.x + 1.2)) * 0.45) * 2.4 * phase * sunVisible(p);
+        vec3 city = mix(vec3(0.42, 0.62, 1.2), vec3(1.0, 0.42, 0.75), smoothstep(0.0, 3.2, abs(p.x + 1.2)) * 0.45) * 1.9 * uCity * phase * sunVisible(p);
         return vec4((lamp + city) * d, d * 0.35);
       }`,
   };
@@ -172,25 +175,24 @@ export function create(ctx) {
   });
 
   /* ---------------- animation ---------------- */
-  const car = S.car, LP = S.lights.LP, LC = S.lights.LC, carL = S.lights.carL, NE = S.lights.neon;
-  const neonBase = Object.fromEntries(Object.entries(NE).map(([k, i]) => [k, LC[i].clone()]));
-  const roxyCol = S.roxy.material.color.clone(), openCol = S.open.material.color.clone(), barCol = S.bar.material.color.clone();
+  const hall = { chandelier: A.chandelier, sound: snd, dim: 0, stopped: false, pushDoor: () => { wingSpeed = 1.3; } }; // what the turning city can reach in here
   const CLOCK0 = 23 * 3600 + 58 * 60 + 5; // fictional time: three minutes to midnight
   let lastHour = Math.floor(CLOCK0 / 3600);
   let needleAngle = dialAngle('L');
-  let wingSpeed = 0.0, nextPush = 18;
-  const ROAD_Y = -0.14;
+  let wingSpeed = 0.0, nextPush = 18, clock = CLOCK0;
   const tmp = new THREE.Vector3();
-  const H = 0.95 + ROAD_Y;
+  let lastX = 0; // where the passing car was
 
   world.onUpdate((dt, t, info) => {
     /* chandelier + crystal sparkle */
     A.chandelier.uTime.value = t;
     world.volume.uniforms.uTime.value = t;
-    chLight.intensity = 90 * (1 + Math.sin(t * 2.3) * 0.006 + Math.sin(t * 5.1) * 0.004);
+    chLight.intensity = 90 * (1 - hall.dim) * (1 + Math.sin(t * 2.3) * 0.006 + Math.sin(t * 5.1) * 0.004);
 
     /* the clock */
-    const cs = CLOCK0 + t;
+    snd.stopped = hall.stopped;
+    if (!hall.stopped) clock += dt;
+    const cs = clock;
     const sec = cs % 60, f = sec - Math.floor(sec);
     const e = f < 0.14 ? 1 - Math.pow(1 - f / 0.14, 3) + Math.sin((f / 0.14) * Math.PI) * 0.06 : 1;
     A.secHand.rotation.z = -((Math.floor(sec) - 1 + e) / 60) * Math.PI * 2;
@@ -221,61 +223,20 @@ export function create(ctx) {
     A.bell.press = Math.max(0, A.bell.press - dt * 6);
     A.bell.plunger.position.y = 0.072 - Math.sin(Math.min(1, A.bell.press) * Math.PI) * 0.007;
 
-    /* glass + street */
-    glassMat.uniforms.uTime.value = t;
-    S.sky.uniforms.uTime.value = t;
-    for (const g of S.ground) g.uniforms.uTime.value = t;
-    S.rain.uniforms.uTime.value = t;
-    S.chaser.uniforms.uTime.value = t;
-    if (info.camera) S.chaser.uniforms.uScale.value = (ctx.renderer.domElement.height / 2) / Math.tan(THREE.MathUtils.degToRad(info.camera.fov / 2));
-    for (let i = 0; i < S.beams.length; i++) {
-      const b = S.beams[i];
-      b.rotation.set(0, 0, 0);
-      b.rotateY(t * 0.11 + i * 2.2);
-      b.rotateZ(0.38 + Math.sin(t * 0.17 + i) * 0.18);
-    }
-    S.beacon.visible = (t % 2.4) < 0.5;
-    // neon: ROXY hums, OPEN ALL NIGHT stutters, the bar sign breathes
-    const roxyK = 0.92 + Math.sin(t * 50) * 0.03;
-    const stut = Math.sin(t * 0.9) > 0.86 ? (Math.sin(t * 61) > 0 ? 1 : 0.15) : 1;
-    const barK = 0.9 + Math.sin(t * 1.3) * 0.08;
-    S.roxy.material.color.copy(roxyCol).multiplyScalar(roxyK);
-    S.open.material.color.copy(openCol).multiplyScalar(stut);
-    S.bar.material.color.copy(barCol).multiplyScalar(barK);
-    LC[NE.roxy].copy(neonBase.roxy).multiplyScalar(roxyK);
-    LC[NE.open].copy(neonBase.open).multiplyScalar(stut);
-    LC[NE.bar].copy(neonBase.bar).multiplyScalar(barK);
-
-    /* a passing car every so often */
-    if (car.t < 0 && t > car.next) {
-      car.t = 0; car.dir = Math.random() < 0.5 ? 1 : -1;
-      car.lane = car.dir > 0 ? STREET.laneA : STREET.laneB;
-      car.speed = 9 + Math.random() * 5;
-      car.group.visible = true;
-      car.group.rotation.y = car.dir > 0 ? 0 : Math.PI;
-      car.group.position.set(-car.dir * 48, ROAD_Y, car.lane);
-      if (snd.ready) snd.carPass(96 / car.speed);
-    }
-    if (car.t >= 0) {
-      car.t += dt;
-      const g = car.group;
-      g.position.x += car.dir * car.speed * dt;
-      const x = g.position.x, d = car.dir;
-      for (let k = 0; k < 2; k++) {
-        const sz = (k ? 0.55 : -0.55) * d;
-        LP[carL[k]].set(x + d * 2.3, H + 0.15, car.lane + sz, 1.1); LC[carL[k]].set(3.4, 3.1, 2.6);
-        LP[carL[k + 2]].set(x - d * 2.2, H, car.lane + sz, 0.8); LC[carL[k + 2]].set(1.6, 0.08, 0.04);
-      }
-      carLight.position.set(x + d * 3.5, 1.1, -22.6);
-      carLight.intensity = 26 * THREE.MathUtils.smoothstep(14 - Math.abs(x), 0, 10);
-      if (snd.ready && snd.car) snd.car.setPosition(tmp.set(x, 0.6, car.lane));
-      if (Math.abs(x) > 50) {
-        car.t = -1; car.next = t + 9 + Math.random() * 16; g.visible = false; carLight.intensity = 0;
-        for (const i of carL) LP[i].y = -50;
-      }
-    }
-
+    /* rain, traffic, and headlights that sweep the hall */
+    street.update(dt, t);
+    glassMat.uniforms.uTime.value = street.U.uRain.value; // the drops on the glass keep pace with the rain
+    const x = street.passing(), a = street.turning();
+    if (snd.ready && x > -50 && lastX <= -50) snd.carPass(100 / 9.5);
+    if (snd.ready && snd.car) snd.car.setPosition(tmp.set(x, 0.6, -28));
+    lastX = x;
+    // one lamp stands in for all of them: the car that passes, or the one coming down the avenue until it has turned away
+    const pass = 26 * THREE.MathUtils.smoothstep(14 - Math.abs(x + 3.5), 0, 10), turn = a < 0 ? 15 * Math.exp(a / 16) : 15 * THREE.MathUtils.smoothstep(-a, -9, 0);
+    carLight.intensity = Math.max(pass, turn);
+    carLight.position.set(pass > turn ? x + 3.5 : -4.6 - Math.max(0, a) * 1.2, 1.1, -22.6);
   });
+
+  stageFold(world, { street, moon, hall });
 
   ctx.audio.registerWorld(world, { reverb: { seconds: 2.6, decay: 2.5, wet: 0.25, tone: 4500 }, setup: snd.setup });
   return world;

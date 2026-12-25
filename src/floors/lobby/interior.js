@@ -533,7 +533,7 @@ export function buildInterior(world, mats, { blob }) {
   /* ================================================================ */
   /* Chandelier                                                        */
   /* ================================================================ */
-  buildChandelier(B, add, cyl, mats, room, animated);
+  buildChandelier(mats, room, animated);
 
   /* ---------------- build batches ---------------- */
   const realMats = {
@@ -909,8 +909,12 @@ function buildLounge(B, add, box, cyl, mats, room, animated, world, blob, rnd) {
 
 /* ------------------------------------------------------------------ */
 
-function buildChandelier(B, add, cyl, mats, room, animated) {
+function buildChandelier(mats, room, animated) {
   const cx = 0, cz = L.chZ, H = L.H;
+  // all of it hangs from one point in the ceiling, so that it can swing
+  const hang = new THREE.Group(), body = new THREE.Group(), parts = new Batch();
+  hang.position.set(cx, H, cz); body.position.set(-cx, -H, -cz); hang.add(body); room.add(hang);
+  const add = (key, g, m) => parts.add(key, g, m), cyl = (key, r0, r1, h, x, y, z, n) => add(key, new THREE.CylinderGeometry(r0, r1, h, n), M(x, y, z));
   const tiers = [
     { r: 0.72, y: 5.85, n: 8, strands: 32, beads: 4 },
     { r: 1.18, y: 5.1, n: 12, strands: 48, beads: 5 },
@@ -1011,7 +1015,7 @@ function buildChandelier(B, add, cyl, mats, room, animated) {
     im.instanceMatrix.needsUpdate = true;
     im.computeBoundingSphere();
     im.castShadow = false;
-    room.add(im);
+    body.add(im);
     return im;
   };
   const beads = mk(beadG, beadM);
@@ -1019,10 +1023,11 @@ function buildChandelier(B, add, cyl, mats, room, animated) {
   // halos on the candle bulbs
   const glowG = new THREE.BufferGeometry().setFromPoints(bulbs);
   const halo = new THREE.Points(glowG, new THREE.PointsMaterial({ map: glowCanvas(), size: 0.26, sizeAttenuation: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, color: new THREE.Color(0.36, 0.23, 0.11) }));
-  room.add(halo);
+  body.add(halo);
   // a soft bloom of light in the air around the chandelier
   const airMat = new THREE.SpriteMaterial({ map: glowCanvas(256, [[0, 'rgba(255,255,255,0.5)'], [0.4, 'rgba(255,255,255,0.12)'], [1, 'rgba(255,255,255,0)']]), color: new THREE.Color(0.075, 0.047, 0.022), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
   const air = new THREE.Sprite(airMat); air.scale.set(5.5, 5.5, 1); air.position.set(cx, 5.0, cz);
-  room.add(air);
-  animated.chandelier = { uTime, beads, prisms, halo, air, crystal, bulbs, center: new THREE.Vector3(cx, 4.95, cz) };
+  body.add(air);
+  parts.build({ gold: mats.gold, goldSatin: mats.goldSatin, bulb: mats.bulb }, body).bulb.castShadow = false;
+  animated.chandelier = { hang, uTime, beads, prisms, halo, air, crystal, bulbs, center: new THREE.Vector3(cx, 4.95, cz) };
 }
