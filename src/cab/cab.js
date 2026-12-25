@@ -4,6 +4,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { labelTexture, DotMatrix, canvas, toTexture, FONT_DISPLAY } from './textures.js';
 import { mulberry32 } from '../core/noise.js';
 import { createCarLight, receiveCarLight } from './carlight.js';
+import { traceUniforms } from './traces.glsl.js';
 import { Shaft, WINDOW } from './shaft.js';
 import { finish, floorFinish, finishTextures, scaled, terrazzo, pressFingers, LEAF, METAL } from './finish.js';
 import { certificate, castPlate, diffuser, downlight, panelGlass, scratchedPane } from './plates.js';
@@ -106,9 +107,9 @@ export function buildCab({ seed = 1 } = {}) {
   const darkMetal = new THREE.MeshStandardMaterial({ color: 0x1a1a1c, metalness: 0.6, roughness: 0.45 });
   const blackMat = new THREE.MeshStandardMaterial({ color: 0x0b0b0c, metalness: 0.2, roughness: 0.6 });
   const shellMat = new THREE.MeshStandardMaterial({ color: 0x2c2e31, metalness: 0.7, roughness: 0.55 });
-  const terr = terrazzo();
+  const terr = terrazzo(), traces = traceUniforms();
   terr.map.repeat.set(1.2, 1.4); terr.roughnessMap.repeat.set(1.2, 1.4);
-  const floorMat = finish(new THREE.MeshPhysicalMaterial({ map: terr.map, roughnessMap: terr.roughnessMap, roughness: 1, clearcoat: 0.4, clearcoatRoughness: 0.2 }), floorFinish());
+  const floorMat = finish(new THREE.MeshPhysicalMaterial({ map: terr.map, roughnessMap: terr.roughnessMap, roughness: 1, clearcoat: 0.4, clearcoatRoughness: 0.2 }), floorFinish(traces));
   const ceilingMat = metalOf(0x8a7660, 0.36, 'ceiling');
   // a little warm light in the gaps between the veneer panels
   const revealMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: new THREE.Color(1.0, 0.60, 0.28), emissiveIntensity: REVEAL, roughness: 1 });
@@ -442,7 +443,7 @@ export function buildCab({ seed = 1 } = {}) {
 
   /* ---------- api ---------- */
   const api = {
-    root, walls, ceiling, doors, panel, display, lights: { key, fill }, mats, shaft, carLight,
+    root, walls, ceiling, doors, panel, display, lights: { key, fill }, mats, shaft, carLight, traces,
     doorOpen: 0,
     setDoors(t) {
       api.doorOpen = t;

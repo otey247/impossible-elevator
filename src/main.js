@@ -112,7 +112,7 @@ async function build() {
   const cab = buildCab({ seed: 1 });
   cabWorld.add(cab.root);
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const spec = { min: [-0.86, 0.08, 0.2], max: [0.86, 2.38, 2.12], res: [6, 7, 6], from: [0, 1.4, 1.25], room: [[-0.95, 0, 0.12], [0.95, 2.45, 2.2]] };
+  const spec = { min: [-0.86, 0.08, 0.2], max: [0.86, 2.38, 2.12], res: [6, 7, 6], from: [0, 1.4, 1.25], room: [[-0.97, -0.02, 0.10], [0.97, 2.47, 2.22]] }; // the room a little larger than it is: on its very edge, rounding would decide row by row what the walls reflect
   cab.grid = new LightGrid(spec, await loadBytes(cabLightUrl));
   cabWorld.scene.add(cab.grid);
   cab.setLightLevel(1);

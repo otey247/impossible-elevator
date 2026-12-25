@@ -4,6 +4,7 @@ import { mulberry32 } from '../core/noise.js';
 import { loadTexture } from '../core/assets.js';
 import woodUrl from '../assets/cab/wood.webp?url';
 import wearUrl from '../assets/cab/wear.webp?url';
+import { TRACES } from './traces.glsl.js';
 
 /*
  * What sixty years and a weekly polish have done to the car. Materials get their wear in their own shaders, from where
@@ -183,10 +184,10 @@ KINDS.ceiling = {
   rough: 'roughnessFactor += 0.16 * finDull;',
 };
 
-/** The floor: wax thick along the walls, worn through where people come in, turn round and wait. */
-export function floorFinish() {
+/** The floor: wax thick along the walls, worn through where people come in, turn round and wait. uniforms: see traces.glsl.js. */
+export function floorFinish(uniforms) {
   return {
-    key: 'floor',
+    key: 'floor', uniforms, pars: TRACES.pars, coat: TRACES.coat,
     map: /* glsl */`
       vec2 P = vec2((vMapUv.x / 1.2 - 0.5) * 1.9, 2.2 - vMapUv.y / 1.4 * 2.08); // metres in the car
       vec3 big = texture2D(tWear, P * 0.9 + 0.4).rgb, a = texture2D(tWear, P * 2.3).rgb, b = texture2D(tWear, P.yx * 1.7 + 0.3).rgb;
@@ -197,9 +198,9 @@ export function floorFinish() {
       float hair = (a.g + b.g) * (0.3 + 0.9 * finWorn);
       diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.72, 0.56, 0.36), (1.0 - finWorn) * 0.75); // yellowed wax
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.150, 0.136, 0.116), 0.30 * finWorn * (0.6 + 0.8 * big.b) + 0.10 * hair);
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.115, 0.098, 0.078), clamp(0.62 * nook * (0.4 + big.b) + 0.75 * corner * smoothstep(0.25, 0.6, a.b), 0.0, 0.85));`,
-    rough: 'roughnessFactor = mix(roughnessFactor, 0.62, finDull * 0.7);',
-    late: 'material.clearcoat *= 1.0 - 0.72 * finDull; material.clearcoatRoughness = clamp(material.clearcoatRoughness + 0.35 * finDull, 0.0, 1.0);',
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.115, 0.098, 0.078), clamp(0.62 * nook * (0.4 + big.b) + 0.75 * corner * smoothstep(0.25, 0.6, a.b), 0.0, 0.85));${TRACES.map}`,
+    rough: `roughnessFactor = mix(roughnessFactor, 0.62, finDull * 0.7); ${TRACES.rough}`,
+    late: `material.clearcoat *= 1.0 - 0.72 * finDull; material.clearcoatRoughness = clamp(material.clearcoatRoughness + 0.35 * finDull, 0.0, 1.0); ${TRACES.late}`,
   };
 }
 

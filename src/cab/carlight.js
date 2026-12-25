@@ -11,6 +11,7 @@ export function createCarLight() {
   return {
     uViewC: { value: v3() }, // brightness of the floor beyond the doors
     uViewKey: { value: v4() }, // where most of its light comes from, and how large that is
+    uViewStir: { value: v4() }, // it comes through moving water (x) or leaves (y); time (z); how much of it is one strong lamp or sun (w)
     uViewPic: { value: -1 }, tView: { value: null }, // its picture, for reflections
     uOpen: { value: 0 }, // half the width of the opening
     uSlide: { value: 0 }, // how far each door leaf has moved
@@ -20,7 +21,7 @@ export function createCarLight() {
 }
 
 const PARS = /* glsl */`
-uniform vec3 uViewC, uPaneC, uRayC[3]; uniform vec4 uViewKey, uRay[3]; uniform float uOpen, uSlide, uViewPic; uniform sampler2D tView;
+uniform vec3 uViewC, uPaneC, uRayC[3]; uniform vec4 uViewStir, uViewKey, uRay[3]; uniform float uOpen, uSlide, uViewPic; uniform sampler2D tView;
 const float DOORS = 0.06;
 float softBox(vec2 q, vec4 box, float w) { vec2 a = clamp((q - box.xy) / w + 0.5, 0.0, 1.0) * clamp((box.zw - q) / w + 0.5, 0.0, 1.0); a = a * a * (3.0 - 2.0 * a); return a.x * a.y; }
 vec3 cornerForm(vec3 a, vec3 b) { float c = clamp(dot(a, b), -0.9999, 0.9999); float t = acos(c); return cross(a, b) * (t / sin(t)); }
@@ -34,6 +35,18 @@ float through(vec3 p, vec4 l, bool doorway) {
   float k = (p.z - DOORS) / max(p.z - l.z, 1e-3); vec2 q = mix(p.xy, l.xy, k); float w = 2.0 * l.w * k + 0.004 + 0.03 * (p.z - DOORS);
   if (doorway) return softBox(q, vec4(-uOpen, 0.0, uOpen, 2.1), w);
   q.x = abs(q.x); return softBox(q, vec4(0.095 + uSlide, 0.62, 0.355 + uSlide, 1.98), w);
+}
+/** Light drawn into threads by the surface of water: 1 on average. */
+float threads(vec2 p, float t) {
+  p += 0.60 * vec2(sin(p.y * 1.3 + t * 0.9), cos(p.x * 1.1 - t * 0.7)); p += 0.34 * vec2(sin(p.y * 2.9 - t * 1.3), cos(p.x * 2.6 + t * 1.1));
+  float a = 1.0 - abs(sin(p.x) + sin(p.y)) * 0.5, b = 1.0 - abs(sin(p.x * 0.7 - p.y * 0.8 + t * 0.4) + cos(p.y * 0.9 + p.x * 0.5)) * 0.5;
+  a *= a; b *= b; a *= a; b *= b; return 0.25 + 1.5 * a * a + 1.1 * b * b;
+}
+/** Soft spots between leaves that stir. */
+float leaves(vec2 p, float t) {
+  p += 0.12 * vec2(sin(t * 0.8 + p.y), sin(t * 0.6 + p.x * 1.4));
+  float n = sin(p.x * 1.9 + 1.7 * sin(p.y * 0.9)) + sin(p.y * 2.3 + 1.4 * sin(p.x * 1.2 + 2.0)) + 0.7 * sin(p.x * 4.7 + p.y * 3.1);
+  return 0.25 + 1.7 * smoothstep(-0.2, 1.3, n);
 }`;
 
 /*
@@ -71,9 +84,11 @@ if (uOpen + uPaneC.x + uPaneC.y + uPaneC.z > 0.0) {
   }
   if (uOpen > 0.0 && lp.z > 0.0) {
     vec4 gap = vec4(-uOpen, 0.0, uOpen, 2.1);
-    if (lp.z > DOORS + 0.01) got += uViewC * fromBox(lp, ln, gap);
-    vec3 to = uViewKey.xyz - lp;
-    got += uViewC * (3.4 * through(lp, uViewKey, true) * max(dot(normalize(to), ln), 0.0));
+    if (lp.z > DOORS + 0.01) got += uViewC * (2.0 * fromBox(lp, ln, gap));
+    vec3 to = uViewKey.xyz - lp; vec2 aim = to.xy / max(-to.z, 0.2);
+    float key = 8.0 * uViewStir.w * through(lp, uViewKey, true) * max(dot(normalize(to), ln), 0.0);
+    if (uViewStir.x > 0.0) key *= threads(aim * 25.0, uViewStir.z); else if (uViewStir.y > 0.0) key *= leaves(aim * 9.0, uViewStir.z);
+    got += uViewC * key;
     // what polished surfaces show of the view
     vec3 r = reflect(-transformDirectionByInverseViewMatrix(geometryViewDir, viewMatrix), ln);
     if (r.z < -0.02 && lp.z > DOORS) {
