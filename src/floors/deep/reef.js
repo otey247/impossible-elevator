@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Simplex, mulberry32 } from '../../core/noise.js';
-import { patchUnderwater, animatedDepthMaterial, BUMP_GLSL } from './env.js';
+import { patchUnderwater, animatedDepthMaterial, BUMP_GLSL, PRESS_GLSL } from './env.js';
 import { CURRENT } from './seabed.js';
 import { groundHeight, terrainHeight, templeHeight, reefness, keepClear, channelX, DOORWAY, TEMPLE } from './layout.js';
 
@@ -51,15 +51,16 @@ function coralMaterial(tex, two) {
   };
   return patchUnderwater(new THREE.MeshStandardMaterial({ roughness: 0.72, metalness: 0, side: two ? THREE.DoubleSide : THREE.FrontSide }), {
     uniforms, envIntensity: 1.45, // living tissue scatters light and glows a little by itself
-    vertexPars: `attribute vec4 aM; uniform vec3 uPal[${HUE.length * 2}], uCurrent; uniform vec4 uKind[${KIND.length}]; varying vec4 vM, vKind; varying vec3 vBody, vTip, vOP, vON;`,
+    vertexPars: `${PRESS_GLSL} attribute vec4 aM; uniform vec3 uPal[${HUE.length * 2}], uCurrent; uniform vec4 uKind[${KIND.length}]; varying vec4 vM, vKind; varying vec3 vBody, vTip, vOP, vON; varying float vLot;`,
     vertexBegin: `{
       vec4 who = getBatchingColor(getIndirectIndex(gl_DrawID)); int hue = int(who.x + 0.5) * 2;
       vKind = uKind[int(who.z + 0.5)];
       if (vKind.x > 0.0) ${sway('batchingMatrix', 'vKind.x')}
-      vM = aM; vBody = uPal[hue] * who.y; vTip = min(uPal[hue + 1] * (0.4 + 0.6 * who.y), 1.0); vON = normal;
+      transformed.y *= standing(batchingMatrix[3].xyz);
+      vM = aM; vBody = uPal[hue] * who.y; vTip = min(uPal[hue + 1] * (0.4 + 0.6 * who.y), 1.0); vON = normal; vLot = who.w;
       vOP = position * length(batchingMatrix[0].xyz) + who.w * 7.0; // real size, so polyps stay polyp-sized
     }`,
-    fragPars: `varying vec4 vM, vKind; varying vec3 vBody, vTip, vOP, vON; uniform sampler2D uDetail; float coralH;
+    fragPars: `varying vec4 vM, vKind; varying vec3 vBody, vTip, vOP, vON; varying float vLot; uniform sampler2D uDetail; float coralH;
       vec3 skin(vec3 p, vec3 n) { vec3 w = pow(abs(normalize(n)), vec3(5.0)); w /= w.x + w.y + w.z; return texture2D(uDetail, p.xz).rgb * w.y + texture2D(uDetail, p.zy).rgb * w.x + texture2D(uDetail, p.xy).rgb * w.z; }
       ${BUMP_GLSL}`,
     fragColor: /* glsl */`
@@ -69,9 +70,20 @@ function coralMaterial(tex, two) {
         float maze = smoothstep(0.2, 0.75, d.g), h = mix(d.r, maze, vKind.z);
         vec3 c = mix(mix(vBody, vTip, clamp(vM.g + (h - 0.35) * 0.30 * near, 0.0, 1.0)), mix(vBody * 0.55, mix(vBody, vTip, 0.62), maze), vKind.z);
         c *= (0.80 + 0.4 * d.b) * (0.82 + 0.36 * vM.b);
-        // bare skeleton and algae low down, silt in the hollows
-        c = mix(vec3(0.17, 0.13, 0.085), c, smoothstep(0.16, 0.62, vM.r + 0.25 * d.b));
+        // no two colonies of a kind have quite the same colour, and none is as bright as paint
+        c = mix(vec3(dot(c, vec3(0.3, 0.55, 0.15))), c, 0.70 + 0.28 * fract(vLot * 7.3)) * mix(vec3(1.10, 0.98, 0.84), vec3(0.86, 1.0, 1.10), fract(vLot * 3.7));
+        float hard = step(vKind.x, 0.001), up_ = normalize(vDeepWN).y, a = texture2D(uLight, vOP.xz * 0.31 + vOP.y * 0.17).b, b = texture2D(uLight, vOP.xy * 1.3 + vOP.z * 0.7).b;
+        // the last growth is white bone; one colony in seven has gone pale altogether
+        float pale = max(smoothstep(0.72, 1.0, vM.g + (b - 0.5) * 0.25) * 0.55, smoothstep(0.84, 0.90, fract(vLot * 5.1)) * smoothstep(0.30, 0.62, a + 0.25 * vM.g)) * hard;
+        c = mix(c, vec3(0.74, 0.69, 0.58) * (0.72 + 0.4 * h), pale);
+        // where it has died, fur grows: brown and olive turf, with a crust of dusty pink below
+        float turf = hard * smoothstep(0.52, 0.70, a + 0.30 * (1.0 - vM.r) + 0.22 * fract(vLot * 9.7) - 0.12 * vM.g + (d.r - 0.5) * 0.25);
+        c = mix(c, mix(vec3(0.115, 0.095, 0.045), vec3(0.15, 0.165, 0.065), b) * (0.5 + 1.0 * d.r), turf * 0.88);
+        c = mix(vec3(0.15, 0.115, 0.075) * (0.6 + 0.8 * d.b) + vec3(0.09, 0.02, 0.035) * smoothstep(0.5, 0.7, b), c, smoothstep(0.16, 0.62, vM.r + 0.25 * d.b));
         c *= 1.0 - mix(0.35, 0.88, vKind.w) * vM.a * (1.0 - vKind.z);
+        // silt settles on all that faces up, thickest between the polyps
+        float silt = smoothstep(0.35, 0.95, up_ + (a - 0.5) * 0.7) * smoothstep(0.80, 0.25, h) * mix(0.30, 0.85, hard) * (0.6 + 0.6 * turf);
+        c = mix(c, vec3(0.40, 0.345, 0.235) * (0.75 + 0.5 * b), clamp(silt, 0.0, 0.8));
         diffuseColor = vec4(c, 1.0);
         deepAO = vM.r * vM.r * (0.75 + 0.25 * h); deepTrans = vKind.y;
         coralH = (h + d.b * 0.25) * near * mix(0.0045, 0.014, vKind.z);
@@ -160,7 +172,7 @@ function anemoneGeometry(seed, tentacles = 90) {
   return mergeGeometries(geos);
 }
 
-const TENTACLE_PARS = /* glsl */`
+const TENTACLE_PARS = /* glsl */`${PRESS_GLSL}
   attribute float aT; attribute float aSeed;
   uniform vec3 uCurrent;
   varying float vT;
@@ -177,7 +189,7 @@ const TENTACLE_BEGIN = /* glsl */`
     float ph = uTime * 1.1 - dot(ip.xz, uCurrent.xz) * 0.55;
     float s = 0.55 + 0.45 * sin(ph);
     transformed += dirL * s * t2 * 0.09;
-    transformed += vec3(sin(uTime * 2.2 + aSeed), 0.0, cos(uTime * 1.9 + aSeed * 1.3)) * t2 * 0.025;
+    transformed += vec3(sin(uTime * 2.2 + aSeed), 0.0, cos(uTime * 1.9 + aSeed * 1.3)) * t2 * 0.025; transformed.y *= standing(ip);
     vT = aT;
   }
 `;
@@ -262,13 +274,13 @@ function featherGeometry(arms = 17) {
 
 function laceMaterial(tex, amount) {
   const uniforms = { uCurrent: { value: CURRENT }, uSway: { value: amount } };
-  const pars = 'uniform vec3 uCurrent; uniform float uSway;';
+  const pars = `${PRESS_GLSL} uniform vec3 uCurrent; uniform float uSway;`, begin = `${sway('instanceMatrix', 'uSway')} transformed.y *= standing(instanceMatrix[3].xyz);`;
   const mat = patchUnderwater(new THREE.MeshStandardMaterial({ alphaMap: tex.lace, alphaTest: 0.42, alphaToCoverage: true, side: THREE.DoubleSide, roughness: 0.8, metalness: 0 }), {
-    vertexPars: pars, vertexBegin: sway('instanceMatrix', 'uSway'), uniforms,
+    vertexPars: pars, vertexBegin: begin, uniforms,
     fragColor: `diffuseColor.rgb *= 0.55 + 0.6 * texture2D(uLight, vDeepWP.xy * 0.9 + vDeepWP.z).b; deepTrans = 0.75; deepAO = 0.85;
       diffuseColor.a *= 1.0 + 0.35 * clamp(log2(max(length(fwidth(vAlphaMapUv)) * 700.0, 1.0)), 0.0, 4.0); // thin twigs must not vanish with distance`,
   });
-  return { mat, depth: animatedDepthMaterial({ vertexPars: pars, vertexBegin: sway('instanceMatrix', 'uSway'), uniforms, alphaMap: tex.lace, alphaTest: 0.42 }) };
+  return { mat, depth: animatedDepthMaterial({ vertexPars: pars, vertexBegin: begin, uniforms, alphaMap: tex.lace, alphaTest: 0.42 }) };
 }
 
 /* ---------------- planting ---------------- */

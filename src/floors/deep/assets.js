@@ -10,19 +10,33 @@ import detailUrl from '../../assets/deep/detail.webp?url';
 import laceUrl from '../../assets/deep/lace.webp?url';
 import whaleUrl from '../../assets/deep/whale.webp?url';
 import whaleNUrl from '../../assets/deep/whale_n.webp?url';
+import beastUrl from '../../assets/deep/beast.webp?url';
+import beastNUrl from '../../assets/deep/beast_n.webp?url';
+import hideUrl from '../../assets/deep/hide.webp?url';
+import irisUrl from '../../assets/deep/iris.webp?url';
+import reliefUrl from '../../assets/deep/beast.bin?url';
 import meshUrl from '../../assets/deep/meshes.bin?url';
 
 /** Everything baked offline for this floor (scripts/bake/deep). */
 export async function loadDeep() {
   const data = { srgb: false, repeat: true };
-  const [tex, bytes] = await Promise.all([
+  const [tex, bytes, beast] = await Promise.all([
     loadTextures({
       light: [lightUrl, data], sand: [sandUrl, data], stone: [stoneUrl, data], reef: [reefUrl, { repeat: true }], reefN: [reefNUrl, data], detail: [detailUrl, data],
       lace: [laceUrl, { srgb: false }], whale: [whaleUrl, {}], whaleN: [whaleNUrl, { srgb: false }],
+      beast: [beastUrl, {}], beastN: [beastNUrl, { srgb: false }], hide: [hideUrl, data], iris: [irisUrl, { ...data, flipY: false }],
     }),
-    loadBytes(meshUrl),
+    loadBytes(meshUrl), loadBytes(reliefUrl),
   ]);
-  return { tex, geo: unpack(gunzipSync(new Uint8Array(bytes))) };
+  return { tex, geo: unpack(gunzipSync(new Uint8Array(bytes))), relief: unpackRelief(gunzipSync(new Uint8Array(beast))) };
+}
+
+/** Heights and barnacles from scripts/bake/deep/leviathan.py: metres on a grid, and [back, up, radius] each. */
+function unpackRelief(raw) {
+  const len = new DataView(raw.buffer, raw.byteOffset).getUint32(0, true), { w, h, sx, sy, lo, range, shells: n } = JSON.parse(new TextDecoder().decode(raw.subarray(4, 4 + len)));
+  const data = new Float32Array(w * h), a = raw.subarray(4 + len), b = a.subarray(w * h), s = new DataView(raw.buffer, raw.byteOffset + 4 + len + 2 * w * h);
+  for (let i = 0, q = 0; i < w * h; i++) { const z = a[i] | (b[i] << 8); q = (q + ((z >> 1) ^ -(z & 1))) & 65535; data[i] = lo + q / 65535 * range; }
+  return { w, h, sx, sy, data, shells: Array.from({ length: n }, (_, i) => [sx, sy, 0.25].map((k, j) => s.getUint16((j * n + i) * 2, true) / 65535 * k)) };
 }
 
 /**
