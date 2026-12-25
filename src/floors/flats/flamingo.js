@@ -130,12 +130,12 @@ export function flyingFlamingoGeometry() {
 /** A bird that is told what to do: `pose.value` = (how far the head is down, how far it is turned). */
 export const posedFlamingo = (pose) => standingFlamingo({ value: 0 }, pose);
 
-function standingFlamingo(timeU, pose) {
+function standingFlamingo(timeU, pose, awake) {
   return prop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }), {
     through: 0.10,
-    uniforms: pose ? { uTime: timeU, uPose: pose } : { uTime: timeU },
+    uniforms: pose ? { uTime: timeU, uPose: pose } : { uTime: timeU, uAwake: awake },
     vPars: /* glsl */`
-      attribute float aNeck; uniform float uTime; ${pose ? 'uniform vec2 uPose;' : ''}
+      attribute float aNeck; uniform float uTime; ${pose ? 'uniform vec2 uPose;' : 'uniform vec3 uAwake;'}
       attribute vec3 aMid, aDown, aDownN;
       void flNeck(inout vec3 p, inout vec3 n) {
         // phase from the instance position so every bird feeds on its own rhythm
@@ -144,7 +144,11 @@ function standingFlamingo(timeU, pose) {
           ph = instanceMatrix[3].x * 1.7 + instanceMatrix[3].z * 0.9;
         #endif
         float dip = smoothstep(0.0, 1.0, clamp(sin(uTime * 0.21 + ph) * 2.2 - 0.6, 0.0, 1.0)), look = sin(uTime * 0.5 + ph * 2.0) * 0.25;
-        ${pose ? 'dip = uPose.x; look = uPose.y;' : ''}
+        ${pose ? 'dip = uPose.x; look = uPose.y;' : `
+        if (cameraPosition.y < 0.0 && uAwake.x > 0.0) { // a reflection that has noticed the visitor
+          vec2 ahead = normalize(-instanceMatrix[2].xz), to = normalize(uAwake.yz - instanceMatrix[3].xz); float w = clamp(uAwake.x * 1.6 - 0.6 * fract(ph * 3.7), 0.0, 1.0);
+          dip *= 1.0 - w; look = mix(look, clamp(atan(ahead.y * to.x - ahead.x * to.y, dot(ahead, to)), -2.3, 2.3), w);
+        }`}
         p = mix(mix(p, aMid, dip), mix(aMid, aDown, dip), dip); n = normalize(mix(n, aDownN, dip) + 1e-4);
         float a = look * smoothstep(0.0, 1.0, aNeck) * (1.0 - 0.8 * dip), c = cos(a), s = sin(a);
         p = vec3(p.x * c + (p.z + 0.22) * s, p.y, -p.x * s + (p.z + 0.22) * c - 0.22); n = vec3(n.x * c + n.z * s, n.y, -n.x * s + n.z * c);
@@ -154,9 +158,9 @@ function standingFlamingo(timeU, pose) {
   });
 }
 
-/** Materials: standing birds dip their heads to feed; flying birds flap (instanced, per-instance phase). */
-export function flamingoMaterials(timeU) {
-  const standing = standingFlamingo(timeU);
+/** Materials: standing birds dip their heads to feed; flying birds flap (instanced, per-instance phase). `awake.value`: how far the reflections of the standing ones have turned to the visitor, and where that is (x, z). */
+export function flamingoMaterials(timeU, awake) {
+  const standing = standingFlamingo(timeU, null, awake);
   const flying = prop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }), {
     through: 0.45,
     uniforms: { uTime: timeU },

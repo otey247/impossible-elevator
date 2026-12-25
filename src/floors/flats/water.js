@@ -10,8 +10,9 @@ const FLIP_Y = new THREE.Matrix4().makeScale(1, -1, 1), FLIP_X = new THREE.Matri
  * directly by the water shader). Drawn from whichever camera is looking, so it is right through any doorway.
  */
 class Reflection {
-  constructor(scale) {
-    this.scale = scale;
+  /** scale: size of its picture next to the screen's; most: lines it may have on a very fine screen */
+  constructor(scale, most) {
+    this.scale = scale; this.most = most; this.detail = 1;
     this.before = this.after = () => {}; // the light in the water may not be the light above it
     this.target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
     this.camera = new THREE.PerspectiveCamera();
@@ -24,7 +25,8 @@ class Reflection {
 
   draw(renderer, scene, camera) {
     const c = this.camera, { size, target } = this;
-    renderer.getDrawingBufferSize(size).multiplyScalar(this.scale).floor();
+    renderer.getDrawingBufferSize(size);
+    size.multiplyScalar(Math.min(this.scale, this.most / size.y) * this.detail).floor();
     if (target.width !== size.x || target.height !== size.y) target.setSize(size.x, size.y);
     // one flip for the water, one across the picture so that triangles keep facing the right way
     c.matrixWorld.multiplyMatrices(FLIP_Y, camera.matrixWorld);
@@ -52,7 +54,7 @@ class Reflection {
  * through, its ridges standing clear of the water; here and there a breath of wind roughens it.
  */
 export function flatsWater({ salt, ambient, side, quality, lamps }) {
-  const reflection = new Reflection(quality === 'high' ? 0.6 : 0.4); // sharper while there is a city to see in it (trade.js)
+  const reflection = quality === 'high' ? new Reflection(0.6, 860) : new Reflection(0.4, 560);
   const RIPPLES = quality === 'high' ? 20 : 14, ripples = Array.from({ length: RIPPLES }, () => new THREE.Vector4(0, 0, -100, 0));
   const uniforms = {
     ...SKY_U,

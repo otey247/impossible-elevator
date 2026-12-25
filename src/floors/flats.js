@@ -115,7 +115,7 @@ export function create(ctx) {
   for (const [x, z, s] of heaps) world.addCircle(x, z, 0.8 * s);
 
   /* ---------------- flamingos ---------------- */
-  const birdsMat = flamingoMaterials(timeU.time), waders = [];
+  const awake = { value: v3(0, 0, 0) }, birdsMat = flamingoMaterials(timeU.time, awake), waders = [];
   {
     const spots = [], flock = (cx, cz, n, w) => { for (let i = 0; i < n; i++) spots.push([cx + (rnd() - 0.5) * w, cz + (rnd() - 0.5) * w * 0.7, rnd() * Math.PI * 2, 0.92 + rnd() * 0.16]); };
     flock(15, -33, 9, 9); flock(-30, -52, 5, 6); flock(44, -8, 5, 6);
@@ -180,7 +180,7 @@ export function create(ctx) {
   const mtx = new THREE.Matrix4(), q = new THREE.Quaternion(), up = v3(0, 1, 0), scl = v3(1, 1, 1);
   const ring = (i, x, z, t, k) => rip[i].set(x, z, t, k);
   const sound = {};
-  stageTrade(world, { bird, city, lights, mirror: water.reflection, sound, ring: (x, z, k) => ring(OWN + (ambIdx++ % 4), x, z, SKY_U.uTime.value, k) });
+  stageTrade(world, { bird, awake: awake.value, city, lights, mirror: water.reflection, sound, ring: (x, z, k) => ring(OWN + (ambIdx++ % 4), x, z, SKY_U.uTime.value, k) });
   world.onUpdate((dt, t, info) => {
     light(lights.above);
     if (!doorwaySeen) reflectDoorway();

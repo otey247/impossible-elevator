@@ -105,7 +105,7 @@ export function nightCity({ quality }) {
         if (kind < 2.5 && kind != 1.0) {
           float endless = step(1.5, kind), office = step(0.55, fract(seed * 17.3));
           vec2 cell = mix(vec2(2.5 + 1.6 * fract(seed * 7.7), 3.5 + 0.5 * fract(seed * 3.1)), vec2(2.75, 4.0), endless), q = vF / cell, w = px / cell; q.x += 0.5;
-          vec2 id = floor(q), f = q - id; float far = smoothstep(0.35, 0.85, max(w.x, w.y));
+          vec2 id = floor(q), f = q - id; float far = smoothstep(0.23, 0.62, max(w.x, w.y));
           float share = mix(0.10 + 0.26 * fract(seed * 5.9), 0.50, endless), rowH = h1(vec3(id.y, seed * 91.0, 3.0 + vN.x + vN.z * 2.0)), row = step(0.90 - 0.10 * office, rowH) + 0.45 * step(rowH, 0.12);
           float s2 = seed * 57.0 + vN.x * 3.0 + vN.z * 7.0, h = h1(vec3(id, s2)), b = h1(vec3(id.yx, s2 + 9.0)), c = h1(vec3(id * 1.7, s2 + 4.0));
           float on = max(step(h, share), step(1.0, row) * step(0.08, h)) * step(h1(vec3(id, s2 + 21.0)) * 0.55 + 0.42 * min(vP.y / 900.0, 1.0), uGlow * 1.01 - 0.005);
@@ -152,7 +152,7 @@ export function nightCity({ quality }) {
       }`,
   }));
   m.rotation.y = YAW; m.updateMatrixWorld(true);
-  m.frustumCulled = false; m.name = 'night-city'; m.renderOrder = 5;
+  m.frustumCulled = false; m.name = 'night-city'; m.renderOrder = -1001; // before the sky, so that the sky it hides costs nothing
   /** Where it can be seen: 'water', 'both' while the ring runs, 'above' or null. Nowhere still means drawing no boxes, so that its shader is ready when the time comes. */
   const show = (where) => { g.instanceCount = where ? list.length : 0; m.layers.mask = where === 'water' ? 1 << MIRROR_LAYER : where === 'above' ? 1 : 1 | (1 << MIRROR_LAYER); };
   show(null);

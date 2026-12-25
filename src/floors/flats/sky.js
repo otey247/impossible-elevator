@@ -227,7 +227,7 @@ export function flatsSky() {
       ${SKY_GLSL}
       void main() { // when the ring reaches the horizon, night is drawn up from there like a curtain, its hem still glowing
         vec3 d = normalize(vDir); float hem = uHem + 0.035 * (flWave(atan(d.x, -d.z) * 5.0 + 40.0 + uTime * 0.2) - 0.5) - d.y, night = smoothstep(-0.05, 0.05, hem);
-        gl_FragColor = vec4(flSky(d, 0.0, 1.0, 1.0, night) + vec3(0.30, 0.22, 0.42) * exp(-hem * hem * 900.0) * (1.0 - smoothstep(0.7, 1.0, uHem)), 1.0);
+        gl_FragColor = vec4(flSky(d, 0.0, 1.0, 1.0, night) + vec3(0.17, 0.095, 0.10) * exp(-abs(hem) * 16.0) * (1.0 - smoothstep(0.7, 1.0, uHem)), 1.0);
       }`,
     side: THREE.BackSide, depthWrite: false, fog: false,
   });

@@ -30,9 +30,9 @@ export function watcher() {
 /** What the bird does when nobody is looking: it feeds, and now and then stands up for a while. */
 const habit = (t, out) => out.set(0.5 + 0.5 * Math.tanh(3.2 * Math.sin(t * 0.23 + 0.9) + 1.6) + 0.035 * Math.sin(t * 1.9) + 0.02 * Math.sin(t * 3.1), 0.22 * Math.sin(t * 0.41));
 
-export function stageTrade(world, { bird, city, lights, mirror, ring, sound }) {
+export function stageTrade(world, { bird, awake, city, lights, mirror, ring, sound }) {
   const { uRing, uBelow, uHem, uGlow } = SKY_U, rest = { exposure: world.exposure, spill: world.spill.clone(), force: world.spillIntensity, bloom: world.bloom.strength }, NIGHT = new THREE.Color(0.62, 0.50, 0.72);
-  const sharpness = mirror.scale, pose = new THREE.Vector2(), to = new THREE.Vector3(); let last = -1, gaze = 0, placed = false;
+  const pose = new THREE.Vector2(), to = new THREE.Vector3(); let last = -1, gaze = 0, placed = false;
 
   /** Turn of the neck that brings the eyes to the visitor. */
   const toward = ({ player, isCurrent }) => {
@@ -50,6 +50,10 @@ export function stageTrade(world, { bird, city, lights, mirror, ring, sound }) {
     real.x = THREE.MathUtils.lerp(pose.x, 0.98 + 0.03 * Math.sin(t * 1.9), ease(0, 0.8, t) * (1 - ease(T.end - 2, T.end, t))); real.y = pose.y;
     bird.below.pose.set(real.x * (1 - up) + 0.02 * up, real.y * (1 - stare) + (gaze + 0.04 * Math.sin(t * 0.7)) * stare);
 
+    /* and then the others in the water, one after another */
+    awake.x = ease(T.look + 0.9, T.look + 3.2, t) * (1 - ease(T.home - 1, T.home + 0.6, t));
+    awake.y = isCurrent ? player.pos.x : 0; awake.z = isCurrent ? player.pos.z : 1.6;
+
     /* night in the water */
     uBelow.value = t < T.night ? ease(T.dusk, T.dark, t) : 0;
     uGlow.value = t < T.lights ? 0 : t < T.down ? ease(T.lights, T.lit, t) * 0.999 + 0.001 : 1;
@@ -59,7 +63,7 @@ export function stageTrade(world, { bird, city, lights, mirror, ring, sound }) {
     const s = t < T.dawn ? Math.min(t - T.ring, RUN) : (T.home - t) / (T.home - T.down) * RUN, R = s > 0 ? reach(Math.min(s, RUN)) : -100;
     uRing.value.z = R; uRing.value.w = R > 0 ? 0.10 + R * 0.055 : 1;
     uHem.value = -0.12 + 1.26 * ease(T.horizon - 0.7, T.night, t) * (1 - ease(T.dawn, T.down + 0.5, t));
-    mirror.scale = uBelow.value > 0 ? sharpness * 1.45 : sharpness;
+    mirror.detail = uBelow.value > 0 ? 1.4 : 1; // there is a city to see in it
     city.show(t < T.lights ? null : t < T.ring ? 'water' : t < T.horizon ? 'both' : t < T.home ? 'above' : null);
 
     /* the light here, once the ring has gone by the things that stand near */
@@ -80,7 +84,7 @@ export function stageTrade(world, { bird, city, lights, mirror, ring, sound }) {
   };
 
   world.onUpdate((dt, t) => { habit(t, pose); if (!world.moment.running) { bird.above.pose.copy(pose); bird.below.pose.copy(pose); } });
-  world.moment = new Moment(world, { after: 9, length: T.end, again: 75, play, end: () => { last = -1; placed = false; } });
+  world.moment = new Moment(world, { after: 9, length: T.end, again: 75, play, end: () => { last = -1; placed = false; awake.x = 0; } });
 }
 
 const CUES = [[T.lift + 0.5, 'drip'], [T.look, 'look'], [T.dusk + 0.4, 'dusk'], [T.lights + 0.4, 'lights'], [16, 'lift'], [19, 'train'], [25, 'lift'], [T.ring, 'ring'], [T.horizon - 2, 'rise'], [41, 'horn'], [43.5, 'train'], [46.5, 'lift'], [T.dawn, 'back'], [T.home - 0.2, 'home'], [T.late + 0.4, 'drip']];
