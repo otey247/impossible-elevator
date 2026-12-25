@@ -12,6 +12,7 @@ import { Player } from './core/player.js';
 import { AudioEngine } from './core/audio.js';
 import { Voice } from './core/voice.js';
 import { buildCab, CAB } from './cab/cab.js';
+import { loadShaft } from './cab/shaft.js';
 import { Elevator } from './cab/elevator.js';
 import { HUD, showFailure } from './ui/hud.js';
 import { settings, setSetting, onSetting } from './core/settings.js';
@@ -104,6 +105,8 @@ async function build() {
   await frame();
 
   // ---- the cab ----
+  const doors = await loadTexture(doorsUrl); // a picture of every floor, seen through its door
+  await loadShaft(doors);
   const cabWorld = new World('cab', { movement: 'walk', exposure: 1.0, bounds: 30 });
   const cab = buildCab({ decay: 0, seed: 1 });
   cabWorld.add(cab.root);
@@ -133,7 +136,6 @@ async function build() {
   const floors = [];
   const ctx = { renderer, audio, camera, pmrem, hud, quality: post.quality };
   const mods = DEV.only ? FLOOR_MODULES.filter((m) => DEV.only.split(',').includes(m.meta.id)) : FLOOR_MODULES;
-  const doors = loadTexture(doorsUrl);
   const loading = mods.map((m) => m.load?.(ctx)); // all at once: they mostly wait for images to decode
   for (const l of loading) l?.catch(() => {}); // reported below, when the floor is built
   for (let i = 0; i < mods.length; i++) {
@@ -159,8 +161,8 @@ async function build() {
   const { connectDoorways } = await import('./core/doorways.js');
   connectDoorways(floors);
 
-  const elevator = new Elevator({ cabWorld, cab, floors, audio, voice, hud, player });
-  const finale = new Finale({ cabWorld, cab, elevator, player, audio, voice, hud, post, renderer, camera, floors, doors: await doors });
+  const elevator = new Elevator({ cabWorld, cab, floors, audio, voice, hud, player, post, doors });
+  const finale = new Finale({ cabWorld, cab, elevator, player, audio, voice, hud, post, renderer, camera, floors, doors });
   elevator.finale = finale;
 
   // landing call buttons
