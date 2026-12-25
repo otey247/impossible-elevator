@@ -1,6 +1,6 @@
 // Fixed viewpoints on one or more floors, for judging and comparing the look of a change.
-// node scripts/look.mjs <outDir> <floorId> [more ids]   env: BASE, SIZE=1280x720, Q=high|medium|low, T=seconds, VIEWS=json
-// VIEWS adds or replaces viewpoints: '{"2":{"creek":[x,z,yaw,pitch]}}' (yaw 0 looks along -z; a fifth value sets height)
+// node scripts/look.mjs <outDir> <floorId> [more ids]   env: BASE, SIZE=1280x720, Q=high|medium|low, T=seconds, MOMENT=seconds, VIEWS=json
+// MOMENT jumps to that second of the floor's impossible moment (several: MOMENT=2,8,15). VIEWS adds or replaces viewpoints: '{"2":{"creek":[x,z,yaw,pitch]}}' (yaw 0 looks along -z; a fifth value sets height)
 import { mkdirSync } from 'node:fs';
 import { launch } from './browser.mjs';
 
@@ -26,8 +26,8 @@ page.on('console', (m) => { if (['error', 'warning'].includes(m.type()) && !nois
 page.on('pageerror', (e) => problems.add(e.message));
 await page.goto(`${process.env.BASE || 'http://127.0.0.1:4173/'}?shot&frozen&only=${ids.join(',')}&q=${process.env.Q || 'high'}`);
 await page.waitForFunction(() => window.__app?.app, null, { timeout: 100000 }).catch((e) => problems.add(e.message));
-const shoot = async (name, id, view) => {
-  const info = await page.evaluate(async ({ id, view, T }) => {
+const shoot = async (name, id, view, moment) => {
+  const info = await page.evaluate(async ({ id, view, T, moment }) => {
     const { app, player, post, renderer } = window.__app;
     const f = app.floors.find((x) => x.id === id), E = app.elevator;
     E.linkTo(f); E.doorRaw = 1; E.state = 'open';
@@ -41,16 +41,19 @@ const shoot = async (name, id, view) => {
       player.yaw = Math.atan2(a.elements[8], a.elements[10]) + yaw; player.pitch = pitch;
     }
     for (let i = 0; i < 40; i++) post._follow(0.1, player.world); // let the lens settle
+    if (moment !== undefined) f.world.moment.seek(Math.max(0, moment - T));
     await window.__advance(T, 0.1);
     const r = renderer.info.render;
     return `${r.calls} calls ${(r.triangles / 1e6).toFixed(2)}M tris`;
-  }, { id, view, T: Number(process.env.T || 0.6) });
+  }, { id, view, moment, T: Number(process.env.T || 0.6) });
   await page.screenshot({ path: `${out}/${name}.jpg`, type: 'jpeg', quality: 92 });
   console.log(name, info);
 };
-for (const id of ids) {
-  if (!process.env.NOCAB) await shoot(`${id}_cab`, id, null);
-  for (const [name, view] of Object.entries(VIEWS[id] || {})) await shoot(`${id}_${name}`, id, view);
+const moments = process.env.MOMENT ? process.env.MOMENT.split(',').map(Number) : [undefined];
+for (const id of ids) for (const m of moments) {
+  const at = m === undefined ? '' : `_${m}s`;
+  if (!process.env.NOCAB) await shoot(`${id}_cab${at}`, id, null, m);
+  for (const [name, view] of Object.entries(VIEWS[id] || {})) await shoot(`${id}_${name}${at}`, id, view, m);
 }
 if (problems.size) console.log('PROBLEMS\n' + [...problems].join('\n'));
 await browser.close();
