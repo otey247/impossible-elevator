@@ -13,6 +13,7 @@ import { AudioEngine } from './core/audio.js';
 import { Voice } from './core/voice.js';
 import { buildCab, CAB } from './cab/cab.js';
 import { loadShaft } from './cab/shaft.js';
+import { loadFinish } from './cab/finish.js';
 import { Elevator } from './cab/elevator.js';
 import { HUD, showFailure } from './ui/hud.js';
 import { settings, setSetting, onSetting } from './core/settings.js';
@@ -106,9 +107,9 @@ async function build() {
 
   // ---- the cab ----
   const doors = await loadTexture(doorsUrl); // a picture of every floor, seen through its door
-  await loadShaft(doors);
+  await Promise.all([loadShaft(doors), loadFinish()]);
   const cabWorld = new World('cab', { movement: 'walk', exposure: 1.0, bounds: 30 });
-  const cab = buildCab({ decay: 0, seed: 1 });
+  const cab = buildCab({ seed: 1 });
   cabWorld.add(cab.root);
   const pmrem = new THREE.PMREMGenerator(renderer);
   const spec = { min: [-0.86, 0.08, 0.2], max: [0.86, 2.38, 2.12], res: [6, 7, 6], from: [0, 1.4, 1.25], room: [[-0.95, 0, 0.12], [0.95, 2.45, 2.2]] };

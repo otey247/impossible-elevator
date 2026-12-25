@@ -36,6 +36,23 @@ float through(vec3 p, vec4 l, bool doorway) {
   q.x = abs(q.x); return softBox(q, vec4(0.095 + uSlide, 0.62, 0.355 + uSlide, 1.98), w);
 }`;
 
+/*
+ * The two lamps of the car stand for a wide lit ceiling. That ceiling is already seen in the environment, so a lacquered
+ * or glazed surface must not show them again as round spots; metal, which has no other light, keeps them.
+ */
+const LAMPS = THREE.ShaderChunk.lights_fragment_begin.replace(/(getPointLightInfo\([\s\S]*?)(RE_Direct\([^;]*;)/, `$1{
+		vec3 seenBefore = reflectedLight.directSpecular;
+		#ifdef USE_CLEARCOAT
+			vec3 coatBefore = clearcoatSpecularDirect;
+		#endif
+		$2
+		float lampSeen = mix( UNROLLED_LOOP_INDEX == 0 ? 0.10 : 0.0, UNROLLED_LOOP_INDEX == 0 ? 1.0 : 0.6, metalnessFactor );
+		reflectedLight.directSpecular = mix( seenBefore, reflectedLight.directSpecular, lampSeen );
+		#ifdef USE_CLEARCOAT
+			clearcoatSpecularDirect = mix( coatBefore, clearcoatSpecularDirect, lampSeen );
+		#endif
+		}`);
+
 const MAIN = /* glsl */`
 #include <lights_fragment_begin>
 #ifdef STANDARD
@@ -86,7 +103,7 @@ export function receiveCarLight(mat, uniforms) {
     before.call(mat, sh, r);
     Object.assign(sh.uniforms, uniforms);
     sh.fragmentShader = sh.fragmentShader.replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>\n${PARS}`)
-      .replace('#include <lights_fragment_begin>', MAIN);
+      .replace('#include <lights_fragment_begin>', MAIN.replace('#include <lights_fragment_begin>', LAMPS));
   };
   mat.customProgramCacheKey = () => `${key}|carlight`;
 }
