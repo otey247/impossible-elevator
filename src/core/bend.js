@@ -75,7 +75,8 @@ export function installBend(renderer) {
   gl = renderer.getContext();
   const shaderSource = gl.shaderSource.bind(gl);
   gl.shaderSource = (shader, src) => {
-    if (gl.getShaderParameter(shader, gl.SHADER_TYPE) === gl.VERTEX_SHADER && /projectionMatrix\s*\*/.test(src) && !src.includes('#define NO_BEND')) {
+    // (asking the driver for the shader's type would make it finish all it is compiling, for every shader)
+    if (src.includes('gl_Position') && /projectionMatrix\s*\*/.test(src) && !src.includes('#define NO_BEND')) {
       src = src.replace(/void\s+main\s*\(\s*(void)?\s*\)/, `${GLSL}\nvoid flatMain()`) + MAIN(src.includes('gl_PointSize'));
     }
     shaderSource(shader, src);

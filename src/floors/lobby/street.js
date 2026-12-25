@@ -21,17 +21,21 @@ export function buildStreet(world, { renderer, assets, quality }) {
   const group = new THREE.Group(), U = shared(), strip = { value: null }, high = quality === 'high'; group.name = 'street';
   const city = buildCity(), ground = new THREE.Mesh(city.geometry, cityMaterial(U, { ...assets, strip }));
   ground.name = 'city'; ground.frustumCulled = false;
-  const life = buildLife(U, { ...city, maps: { ...assets, strip }, high }), neon = life.group.getObjectByName('neon');
-  // what the wet road reflects: the fronts and their signs, before anything moves in front of them
-  const fronts = new THREE.Scene(); fronts.add(ground, neon);
-  strip.value = takeStrip(renderer, fronts);
-  life.group.add(neon); group.add(ground, life.group, buildSky(U)); world.scene.add(group);
+  const life = buildLife(U, { ...city, maps: { ...assets, strip }, high });
+  group.add(ground, life.group, buildSky(U)); world.scene.add(group);
 
   // out along the avenue, a pause, and back to the end of the line in front of the hotel, where it waits
   let line = 0; const tram = (s) => { s %= 150; const go = THREE.MathUtils.smootherstep(s, 8, 66), back = THREE.MathUtils.smootherstep(s, 78, 142); return 440 * (go - back); };
   const gone = life.drive.uGone.value, trams = life.drive.uTram.value, fall = life.rain.uFall.value, pace = { rain: 1, back: 1, cars: 1 };
   return {
-    U, group, life, city,
+    U, group,
+    /** What the wet road reflects: the fronts and their signs, without anything that moves. Taken once everything else is in the scene, so that this and later pictures are drawn by the same programs. */
+    mirrorFronts() {
+      const hidden = [...world.scene.children.filter((o) => o !== group && !o.isLight && !o.isLightProbeGrid), ...life.group.children.filter((o) => o.name !== 'neon'), group.getObjectByName('sky')].filter((o) => o.visible);
+      for (const o of hidden) o.visible = false;
+      strip.value = takeStrip(renderer, world.scene);
+      for (const o of hidden) o.visible = true;
+    },
     pace, // the moment may slow the rain, turn part of it round, or hold up the traffic
     update(dt, t) {
       const drops = Math.max(Math.abs(pace.rain), Math.abs(pace.back));

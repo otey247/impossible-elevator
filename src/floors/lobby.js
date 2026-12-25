@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { World } from '../core/world.js';
 import { createLanding } from '../core/landing.js';
-import { lobbyMaterials, blobMaterial } from './lobby/materials.js';
+import { lobbyMaterials, loadStones, blobMaterial, std, likePlain } from './lobby/materials.js';
 import { buildInterior, L } from './lobby/interior.js';
 import { buildStreet, loadStreet, rainGlassMaterial } from './lobby/street.js';
 import { stageFold } from './lobby/fold.js';
@@ -27,8 +27,8 @@ export const meta = { id: 'L', label: 'L', level: 1, name: 'The Lobby', subtitle
 const GRID = { min: [-8.6, 0.3, -20.6], max: [8.6, 7.2, -0.4], res: [14, 7, 16], from: [0, 2.6, -8.6], far: 70 };
 
 export async function load() {
-  const [light, street] = await Promise.all([loadBytes(lightUrl), loadStreet()]);
-  return { light, street };
+  const [light, street, stones] = await Promise.all([loadBytes(lightUrl), loadStreet(), loadStones()]);
+  return { light, street, stones };
 }
 
 export function create(ctx) {
@@ -44,7 +44,7 @@ export function create(ctx) {
   const scene = world.scene;
   scene.fog = new THREE.FogExp2(0x0d0a09, 0.011);
 
-  const mats = lobbyMaterials(L);
+  const mats = lobbyMaterials(L, ctx.assets.stones);
   const blob = blobMaterial();
   const interior = buildInterior(world, mats, { blob });
   const { animated: A } = interior;
@@ -70,7 +70,7 @@ export function create(ctx) {
   }
 
   /* ---------------- the live elevator gate, dressed in deco ---------------- */
-  const jambMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.42, 0.29, 0.16), metalness: 1, roughness: 0.38 });
+  const jambMat = std({ color: new THREE.Color(0.42, 0.29, 0.16), metalness: 1, roughness: 0.38 });
   const landing = createLanding(world, new THREE.Matrix4(), {
     label: meta.label, frameMat: mats.stoneBlack, trimMat: mats.gold, doorMat: jambMat, backFinish: 'none',
   });
@@ -80,6 +80,7 @@ export function create(ctx) {
     d.material = [mats.goldSatin, mats.goldSatin, mats.goldSatin, mats.goldSatin, mats.goldSatin, etch];
   });
   world.landing = landing;
+  landing.group.traverse((o) => { for (const m of [o.material ?? []].flat()) likePlain(m); });
   // bake the gate's static parts (columns, jambs, trim, sill) to a few draw calls
   bakeStatic(landing.group, { keep: new Set([...landing.doors, landing.cap, landing.callHit]) });
 
@@ -136,7 +137,12 @@ export function create(ctx) {
       for (const l of [bankLight, onyxLight, loungeLight, entryLight]) { l.castShadow = true; l.shadow.mapSize.set(512, 512); l.shadow.bias = -0.004; l.shadow.normalBias = 0.03; l.shadow.camera.near = 0.35; }
     },
   };
+  street.mirrorFronts();
+  // the materials will be lit by the environment, so let them compile that way from the start, against black
+  const black = ctx.pmrem.fromScene(new THREE.Scene()).texture;
+  scene.environment = black; scene.environmentIntensity = 0;
   scene.environment = captureEnvironment(ctx.renderer, ctx.pmrem, scene, GRID.from, { hide: [A.chandelier.air, A.chandelier.halo] });
+  black.dispose();
   scene.environmentIntensity = 1;
 
   /* ---------------- the air: smoke and polish, lit by the chandelier and by the city through the sunburst window ---------------- */
@@ -186,6 +192,7 @@ export function create(ctx) {
   world.onUpdate((dt, t, info) => {
     /* chandelier + crystal sparkle */
     A.chandelier.uTime.value = t;
+    A.steam.value = t;
     world.volume.uniforms.uTime.value = t;
     chLight.intensity = 90 * (1 - hall.dim) * (1 + Math.sin(t * 2.3) * 0.006 + Math.sin(t * 5.1) * 0.004);
 

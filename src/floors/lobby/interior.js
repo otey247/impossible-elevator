@@ -1,12 +1,14 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { std, cutout, clear, lacquered } from './materials.js';
 import { Batch, M, flutedShaft, steppedShape, rays, tex, canvas } from './kit.js';
 import { mulberry32 } from '../../core/noise.js';
 import {
   doorEtchCanvas, directoryCanvas, clockCanvas, dialCanvas, dialAngle, outOfOrderCanvas, lettersCanvas, rugCanvas,
   frondCanvas, keyRackCanvas, glowCanvas, washCanvas, signCanvas,
 } from './textures.js';
+import { furnishLived } from './lived.js';
 import { muralCanvas } from './mural.js';
 
 const TAU = Math.PI * 2;
@@ -326,13 +328,13 @@ export function buildInterior(world, mats, { blob }) {
       add('gold', bez, M(cx, cy, z0 + 0.02));
       add('stoneBlack', new THREE.CylinderGeometry(cr + 0.02, cr + 0.02, 0.1, 64), M(cx, cy, z0 - 0.02, Math.PI / 2, 0, 0));
       rays(B, 'gold', M(cx, cy, z0 + 0.035), { n: 60, r0: cr + 0.13, r1: cr + 0.3, w: 0.018, d: 0.01, a0: 0, a1: TAU * 59 / 60, taper: true });
-      const faceMat = new THREE.MeshStandardMaterial({ map: clockCanvas(), emissiveMap: null, color: 0xffffff, emissive: new THREE.Color(1, 0.9, 0.72), emissiveIntensity: 0.42, roughness: 0.3 });
+      const faceMat = std({ map: clockCanvas(), color: 0xffffff, emissive: new THREE.Color(1, 0.9, 0.72), emissiveIntensity: 0.42, roughness: 0.3 });
       faceMat.emissiveMap = faceMat.map;
       const face = new THREE.Mesh(new THREE.CircleGeometry(cr, 64), faceMat);
       face.position.set(cx, cy, z0 + 0.035);
       room.add(face);
       animated.clockFace = face;
-      const handMat = new THREE.MeshStandardMaterial({ color: 0x0a0a0c, metalness: 0.6, roughness: 0.35 });
+      const handMat = std({ color: 0x0a0a0c, metalness: 0.6, roughness: 0.35 });
       const mkHand = (len, w, tail = 0.08) => {
         const s = new THREE.Shape();
         s.moveTo(-w / 2, -tail); s.lineTo(w / 2, -tail); s.lineTo(w * 0.35, len * 0.8); s.lineTo(0, len); s.lineTo(-w * 0.35, len * 0.8); s.closePath();
@@ -346,7 +348,7 @@ export function buildInterior(world, mats, { blob }) {
       animated.minHand = mkHand(cr * 0.82, 0.04);
       animated.minHand.position.z += 0.004;
       const sec = mkHand(cr * 0.88, 0.012, 0.15);
-      sec.material = new THREE.MeshStandardMaterial({ color: 0x7a1010, roughness: 0.5 });
+      sec.material = std({ color: 0x7a1010, roughness: 0.5 });
       sec.position.z += 0.008;
       animated.secHand = sec;
       add('gold', new THREE.CylinderGeometry(0.03, 0.03, 0.02, 16), M(cx, cy, z0 + 0.056, Math.PI / 2, 0, 0));
@@ -386,11 +388,11 @@ export function buildInterior(world, mats, { blob }) {
     const etch = doorEtchCanvas();
     const leftT = tex(etch, { clamp: true }); leftT.repeat.set(0.5, 1); leftT.offset.set(0, 0);
     const rightT = tex(etch, { clamp: true }); rightT.repeat.set(0.5, 1); rightT.offset.set(0.5, 0);
-    const etchMat = (t) => new THREE.MeshStandardMaterial({ map: t, metalness: 1, roughness: 0.3, color: 0xffffff });
+    const etchMat = (t) => std({ map: t, metalness: 1, roughness: 0.3, color: 0xffffff });
     animated.etchLeft = etchMat(leftT); animated.etchRight = etchMat(rightT);
     const dialT = dialCanvas();
-    const dialMat = new THREE.MeshStandardMaterial({ map: dialT, emissiveMap: dialT, emissive: new THREE.Color(1, 0.88, 0.7), emissiveIntensity: 0.9, alphaTest: 0.5, roughness: 0.4 });
-    const needleMat = new THREE.MeshStandardMaterial({ color: 0x120c08, roughness: 0.4, metalness: 0.4 });
+    const dialMat = cutout({ map: dialT, emissiveMap: dialT, emissive: new THREE.Color(1, 0.88, 0.7), emissiveIntensity: 0.9, roughness: 0.4 });
+    const needleMat = std({ color: 0x120c08, roughness: 0.4, metalness: 0.4 });
     animated.needles = [];
     const leafL = [], leafR = [], dialFaces = [], oooGeos = [];
     const GW = 2.2, GH = 2.9, GD = 0.34, colW = (GW - 0.9) / 2;
@@ -455,7 +457,7 @@ export function buildInterior(world, mats, { blob }) {
       const leafMesh = (geos, mat) => { const m = new THREE.Mesh(mergeGeometries(geos), mat); m.name = 'inert-leaves'; room.add(m); };
       leafMesh(leafL, animated.etchLeft); leafMesh(leafR, animated.etchRight);
       room.add(new THREE.Mesh(mergeGeometries(dialFaces), dialMat));
-      room.add(new THREE.Mesh(mergeGeometries(oooGeos), new THREE.MeshStandardMaterial({ map: outOfOrderCanvas(), roughness: 0.35, metalness: 0.1 })));
+      room.add(new THREE.Mesh(mergeGeometries(oooGeos), std({ map: outOfOrderCanvas(), roughness: 0.35, metalness: 0.1 })));
     }
     // a gilded sunburst rising over the live gate, reeded panels over the inert ones
     {
@@ -479,7 +481,7 @@ export function buildInterior(world, mats, { blob }) {
     // directory board
     {
       const dx = 6.65, dy = 1.72;
-      const dirMat = new THREE.MeshStandardMaterial({ map: tex(directoryCanvas(), { clamp: true }), roughness: 0.85 });
+      const dirMat = std({ map: tex(directoryCanvas(), { clamp: true }), roughness: 0.85 });
       const felt = new THREE.Mesh(new THREE.PlaneGeometry(1.02, 1.4), dirMat);
       felt.position.set(dx, dy, -0.052); felt.rotation.y = Math.PI;
       room.add(felt);
@@ -494,7 +496,7 @@ export function buildInterior(world, mats, { blob }) {
     // mural (the halcyon, a kingfisher over the city) on the other side
     {
       const mx = -6.65, my = 2.55;
-      const mm = new THREE.MeshStandardMaterial({ map: tex(muralCanvas(), { clamp: true }), roughness: 0.55, metalness: 0.15 });
+      const mm = std({ map: tex(muralCanvas(), { clamp: true }), roughness: 0.55, metalness: 0.15 });
       const mural = new THREE.Mesh(new THREE.PlaneGeometry(2.1, 3.1), mm);
       mural.position.set(mx, my, -0.05); mural.rotation.y = Math.PI;
       room.add(mural);
@@ -528,11 +530,12 @@ export function buildInterior(world, mats, { blob }) {
   /* ================================================================ */
   /* Lounge: rug, club chairs, table, gramophone, palms                 */
   /* ================================================================ */
-  buildLounge(B, add, box, cyl, mats, room, animated, world, blob, rnd);
+  const chair = buildLounge(B, add, box, cyl, mats, room, animated, world, blob, rnd);
 
   /* ================================================================ */
   /* Chandelier                                                        */
   /* ================================================================ */
+  animated.steam = furnishLived({ B, add, cyl, mats, room, world, blob, addBlob, chair, L });
   buildChandelier(mats, room, animated);
 
   /* ---------------- build batches ---------------- */
@@ -541,6 +544,7 @@ export function buildInterior(world, mats, { blob }) {
     plaster: mats.plaster, plasterDark: mats.plasterDark, onyx: mats.onyx, bulb: mats.bulb, opal: mats.opal, leather: mats.leather,
     lacquer: mats.lacquer, velvet: mats.velvet, drape: mats.drape, paper: mats.paper, glassDark: mats.glassDark, greenGlass: mats.greenGlass,
     bakelite: mats.bakelite, soil: mats.soil, trunk: mats.trunk, suitcase: mats.suitcase, suitcase2: mats.suitcase2, palm: mats.palm,
+    coat: mats.coat, china: mats.china, felt: mats.felt,
   };
   const built = B.build(realMats, room);
   for (const k of ['bulb', 'opal', 'palm']) if (built[k]) built[k].castShadow = k === 'palm';
@@ -625,7 +629,7 @@ function buildRevolvingDoor(B, add, box, cyl, mats, room, animated, world) {
   const wings = new THREE.Group();
   wings.position.set(0, 0, z);
   room.add(wings);
-  const wingGlass = new THREE.MeshPhysicalMaterial({ color: 0xaab8c0, roughness: 0.05, metalness: 0, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide });
+  const wingGlass = clear({ color: 0xaab8c0, roughness: 0.05, opacity: 0.12, depthWrite: false });
   const frameGeos = [], paneGeos = [];
   for (let i = 0; i < 4; i++) {
     const a = Math.PI / 4 + i * Math.PI / 2;
@@ -641,7 +645,7 @@ function buildRevolvingDoor(B, add, box, cyl, mats, room, animated, world) {
   const panesM = new THREE.Mesh(mergeGeometries(paneGeos), wingGlass); wings.add(panesM);
   animated.wings = wings;
   // enclosure glass (curved)
-  const encl = new THREE.MeshPhysicalMaterial({ color: 0x9fb0b8, roughness: 0.05, transparent: true, opacity: 0.1, depthWrite: false, side: THREE.DoubleSide });
+  const encl = clear({ color: 0x9fb0b8, roughness: 0.05, opacity: 0.1, depthWrite: false });
   {
     const eg = [Math.PI / 4, 5 * Math.PI / 4].map((th0) => { const g = new THREE.CylinderGeometry(r, r, h - 0.1, 24, 1, true, th0, Math.PI / 2); g.translate(0, h / 2, z); return g; });
     room.add(new THREE.Mesh(mergeGeometries(eg), encl));
@@ -698,7 +702,7 @@ function buildReception(B, BT, add, box, cyl, mats, room, animated, world, blob)
     hit.position.y = 0.05; bell.add(hit);
     animated.bell = { group: bell, plunger, hit, press: 0 };
     // card
-    const card = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.065), new THREE.MeshStandardMaterial({ map: signCanvas([
+    const card = new THREE.Mesh(new THREE.PlaneGeometry(0.11, 0.065), std({ map: signCanvas([
       { text: 'PLEASE RING', size: 46, y: 0.4, tracking: 6, weight: 800 }, { text: 'for service', size: 34, y: 0.72, weight: 500 },
     ], { w: 512, h: 300, bg: '#efe6d2', fg: '#3a2410' }), roughness: 0.8 }));
     card.position.set(b.x + 0.02, b.y + 0.04, b.z + 0.17); card.rotation.set(-0.25, Math.PI / 2 - 0.35, 0, 'YXZ');
@@ -745,10 +749,10 @@ function buildReception(B, BT, add, box, cyl, mats, room, animated, world, blob)
   box('gold', 0.06, 0.07, 3.56, wx + 0.02, 4.13, dz); box('gold', 0.06, 0.07, 3.56, wx + 0.02, 1.37, dz);
   box('gold', 0.06, 2.83, 0.07, wx + 0.02, 2.75, dz - 1.75); box('gold', 0.06, 2.83, 0.07, wx + 0.02, 2.75, dz + 1.75);
   for (let i = 1; i < 4; i++) box('gold', 0.04, 2.7, 0.025, wx + 0.02, 2.75, dz - 1.7 + i * 0.85);
-  const letters = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 0.52), new THREE.MeshStandardMaterial({ map: lettersCanvas('HALCYON HOUSE', { w: 2048, h: 256, size: 168, tracking: 46 }), transparent: true, metalness: 1, roughness: 0.25, color: 0xffd28a, alphaTest: 0.4 }));
+  const letters = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 0.52), clear({ map: lettersCanvas('HALCYON HOUSE', { w: 2048, h: 256, size: 168, tracking: 46 }), metalness: 1, roughness: 0.25, color: 0xffd28a }));
   letters.position.set(wx + 0.02, 4.72, dz); letters.rotation.y = Math.PI / 2;
   room.add(letters);
-  const keyMat = new THREE.MeshStandardMaterial({ map: keyRackCanvas(), roughness: 0.6 });
+  const keyMat = std({ map: keyRackCanvas(), roughness: 0.6 });
   const keyGeos = [];
   for (const kz of [dz - 2.75, dz + 2.75]) {
     box('ebony', 0.3, 2.1, 1.5, wx + 0.15, 2.15, kz);
@@ -788,7 +792,7 @@ function buildReception(B, BT, add, box, cyl, mats, room, animated, world, blob)
 function buildLounge(B, add, box, cyl, mats, room, animated, world, blob, rnd) {
   const cx = 6.2, cz = -11;
   // rug
-  const rugMat = new THREE.MeshStandardMaterial({ map: rugCanvas(), roughness: 1 });
+  const rugMat = std({ map: rugCanvas(), roughness: 1 });
   const rug = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.012, 4.8), rugMat);
   rug.position.set(cx, 0.006, cz); rug.receiveShadow = true;
   room.add(rug);
@@ -799,9 +803,7 @@ function buildLounge(B, add, box, cyl, mats, room, animated, world, blob, rnd) {
   cyl('gold', 0.06, 0.06, 0.4, cx, 0.24, cz, 16);
   cyl('lacquer', 0.3, 0.34, 0.05, cx, 0.03, cz, 32);
   cyl('gold', 0.2, 0.22, 0.04, cx, 0.07, cz, 32);
-  // ashtray + newspaper + matchbox
-  cyl('gold', 0.07, 0.06, 0.025, cx + 0.18, 0.478, cz - 0.12, 20);
-  add('paper', new THREE.BoxGeometry(0.3, 0.008, 0.4), M(cx - 0.12, 0.47, cz + 0.08, 0, 0.4, 0));
+  cyl('gold', 0.07, 0.06, 0.025, cx + 0.18, 0.478, cz - 0.12, 20); // ashtray
   world.addCircle(cx, cz, 0.6);
   // club chairs
   const chair = (x, z, ry) => {
@@ -817,10 +819,12 @@ function buildLounge(B, add, box, cyl, mats, room, animated, world, blob, rnd) {
     world.addCircle(x, z, 0.5);
     addBlob(room, blob, x, z, 1.2, 1.2, 0.75, ry);
   };
+  let near; // the chair whose back is turned to the hall
   for (let i = 0; i < 4; i++) {
     const a = Math.PI / 4 + i * Math.PI / 2;
     const x = cx + Math.cos(a) * 1.25, z = cz + Math.sin(a) * 1.25;
-    chair(x, z, Math.atan2(cx - x, cz - z) + (rnd() - 0.5) * 0.25);
+    const ry = Math.atan2(cx - x, cz - z) + (rnd() - 0.5) * 0.25;
+    chair(x, z, ry); if (i === 1) near = { x, z, ry };
   }
   // gramophone on a cabinet against the right wall
   {
@@ -832,9 +836,9 @@ function buildLounge(B, add, box, cyl, mats, room, animated, world, blob, rnd) {
     box('ebony', 0.42, 0.14, 0.42, kx - 0.05, 0.98, kz);
     // turntable + record (spins)
     const plat = new THREE.Group(); plat.position.set(kx - 0.05, 1.056, kz); room.add(plat);
-    const rec = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.006, 40), new THREE.MeshPhysicalMaterial({ color: 0x050505, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.2 }));
+    const rec = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.006, 40), lacquered({ color: 0x050505, roughness: 0.3, clearcoatRoughness: 0.2 }));
     plat.add(rec);
-    const lab = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.007, 24), new THREE.MeshStandardMaterial({ color: 0x7a1a14, roughness: 0.6 }));
+    const lab = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.007, 24), std({ color: 0x7a1a14, roughness: 0.6 }));
     lab.position.set(0, 0.001, 0); plat.add(lab);
     animated.record = plat;
     // tone arm
@@ -859,7 +863,7 @@ function buildLounge(B, add, box, cyl, mats, room, animated, world, blob, rnd) {
   }
   // potted palms
   const frondT = frondCanvas();
-  mats.palm = new THREE.MeshStandardMaterial({ map: frondT, alphaTest: 0.45, side: THREE.DoubleSide, roughness: 0.75, color: new THREE.Color(0.75, 0.85, 0.7) });
+  mats.palm = cutout({ map: frondT, roughness: 0.75, color: new THREE.Color(0.75, 0.85, 0.7) });
   const palm = (x, z, s = 1, seed = 1) => {
     const r = mulberry32(seed);
     // urn: black lacquer with gold bands
@@ -905,6 +909,7 @@ function buildLounge(B, add, box, cyl, mats, room, animated, world, blob, rnd) {
   palm(-2.95, -19.85, 1.15, 7); palm(2.95, -19.85, 1.15, 9);
   palm(7.75, -1.35, 1.1, 11); palm(-7.75, -1.35, 1.1, 13);
   palm(-8.25, -16.6, 1.0, 15); palm(8.25, -17.9, 1.0, 17);
+  return near;
 }
 
 /* ------------------------------------------------------------------ */

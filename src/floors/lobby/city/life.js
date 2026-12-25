@@ -232,19 +232,16 @@ export function buildLife(U, { lamps, signs, maps, high }) {
 
   /* ---------------- lights: haloes in the rain, smears on the road ---------------- */
   const quad = new THREE.PlaneGeometry(1, 1), strip = new THREE.PlaneGeometry(1, 1, 1, 14); strip.translate(0, 0.5, 0);
-  const still = { pars: '', main: 'at = aLight.xyz;' };
-  const moving = { pars: `attribute vec4 aCar; ${DRIVE}`, main: `vec4 car = carAt(aCar); at = onCar(car, aLight.xyz); at.y += ${f(ROAD)}; vec3 seen = eyeFrom(at) - at; float ahead = dot(normalize(seen.xz), car.zw) * sign(aLight.x); k = smoothstep(-0.05, 0.75, ahead) * (aLight.x > 0.0 ? 1.0 + 2.5 * smoothstep(0.9, 1.0, ahead) : 1.0);` };
-  const L = [], C = [], push = (x, y, z, s, c) => { L.push(x, y, z, s); C.push(...c); };
-  for (const [x, y, z] of lamps) push(x, y, z, 5.2, [1.0, 0.6, 0.29]);
-  for (const s of signs) push(s.lx, s.ly, s.lz, s.size * 1.9, s.colour.map((v) => v * 0.75));
-  const A = [], AL = [], AC = [];
-  for (const c of cars) if (c[0] < 2.5) for (const z of [-0.55, 0.55]) { A.push(...c, ...c); AL.push(1.9, 0.92, z, 1.7, -2.05, 0.74, z * 1.25, 0.7); AC.push(1.7, 1.45, 1.05, 1.3, 0.07, 0.03); }
-  for (const c of trams) { A.push(...c, ...c, ...c); AL.push(6.45, 1.15, 0, 2.6, 0.6, 1.9, 1.3, 2.4, 0.6, 1.9, -1.3, 2.4); AC.push(1.8, 1.5, 1.05, 0.30, 0.20, 0.10, 0.30, 0.20, 0.10); }
-  const nStill = L.length / 4, nMove = AL.length / 4;
-  const halo = (where, attrs, n, u) => add(instanced(quad, attrs, n), clipShader({ uniforms: u, vertexShader: HALO.vertex(where), fragmentShader: HALO.fragment, ...ADD }), 'haloes', 3);
-  const smear = (where, attrs, n, u) => add(instanced(strip, attrs, n), clipShader({ uniforms: u, vertexShader: SMEAR.vertex(where), fragmentShader: SMEAR.fragment, ...ADD }), 'smears', 2);
-  halo(still, { aLight: [L, 4], aColor: [C, 3] }, nStill, U); halo(moving, { aLight: [AL, 4], aColor: [AC, 3], aCar: [A, 4] }, nMove, drive);
-  smear(still, { aLight: [L, 4], aColor: [C.map((v) => v * 1.5), 3] }, nStill, U); smear(moving, { aLight: [AL, 4], aColor: [AC.map((v) => v * 0.9), 3], aCar: [A, 4] }, nMove, drive);
+  // a light belongs to a car or a tram, unless its lane is below zero
+  const where = { pars: `attribute vec4 aCar; ${DRIVE}`, main: `if (aCar.x < 0.0) at = aLight.xyz; else { vec4 car = carAt(aCar); at = onCar(car, aLight.xyz); at.y += ${f(ROAD)}; vec3 seen = eyeFrom(at) - at; float ahead = dot(normalize(seen.xz), car.zw) * sign(aLight.x); k = smoothstep(-0.05, 0.75, ahead) * (aLight.x > 0.0 ? 1.0 + 2.5 * smoothstep(0.9, 1.0, ahead) : 1.0); }` };
+  const L = [], C = [], A = [], wet = [], push = (car, x, y, z, size, colour, smear) => { A.push(...car); L.push(x, y, z, size); C.push(...colour); wet.push(...colour.map((v) => v * smear)); }, NONE = [-1, 0, 1, 0];
+  for (const [x, y, z] of lamps) push(NONE, x, y, z, 5.2, [1.0, 0.6, 0.29], 1.5);
+  for (const s of signs) push(NONE, s.lx, s.ly, s.lz, s.size * 1.9, s.colour.map((v) => v * 0.75), 1.5);
+  for (const c of cars) if (c[0] < 2.5) for (const z of [-0.55, 0.55]) { push(c, 1.9, 0.92, z, 1.7, [1.7, 1.45, 1.05], 0.9); push(c, -2.05, 0.74, z * 1.25, 0.7, [1.3, 0.07, 0.03], 0.9); }
+  for (const c of trams) { push(c, 6.45, 1.15, 0, 2.6, [1.8, 1.5, 1.05], 0.9); for (const z of [-1.3, 1.3]) push(c, 0.6, 1.9, z, 2.4, [0.30, 0.20, 0.10], 0.9); }
+  const cards = (base, colour) => instanced(base, { aLight: [L, 4], aColor: [colour, 3], aCar: [A, 4] }, L.length / 4);
+  add(cards(quad, C), clipShader({ uniforms: drive, vertexShader: HALO.vertex(where), fragmentShader: HALO.fragment, ...ADD }), 'haloes', 3);
+  add(cards(strip, wet), clipShader({ uniforms: drive, vertexShader: SMEAR.vertex(where), fragmentShader: SMEAR.fragment, ...ADD }), 'smears', 2);
 
   /* ---------------- neon ---------------- */
   {

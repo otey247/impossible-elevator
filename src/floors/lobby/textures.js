@@ -3,149 +3,10 @@ import { canvas, tex, makeValueNoise } from './kit.js';
 import { mulberry32 } from '../../core/noise.js';
 import { FONT_DISPLAY, FONT_MONO } from '../../cab/textures.js';
 
-/* Procedural canvas textures for the Halcyon House lobby. Everything is drawn with canvas
-   vector ops (fast) or small per-pixel loops (<= 512^2) to keep the build time low. */
+/* Canvas textures for the Halcyon House lobby: lettering, inlay and patterns, drawn with vector operations, which
+   are quick. Stone and wood are baked (scripts/bake/lobby/stone.py). */
 
 const TAU = Math.PI * 2;
-
-/** Draw fn at the 9 wrap offsets so strokes tile seamlessly. */
-function wrapDraw(ctx, size, fn) {
-  for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) {
-    ctx.save(); ctx.translate(ox * size, oy * size); fn(); ctx.restore();
-  }
-}
-
-function veinPath(rnd, size, len, wob, dir = null) {
-  const pts = [];
-  let x = rnd() * size, y = rnd() * size, a = dir === null ? rnd() * TAU : dir + (rnd() - 0.5) * 0.9;
-  const a0 = a;
-  const step = size / 90;
-  for (let i = 0; i < len; i++) {
-    pts.push([x, y]);
-    a += (rnd() - 0.5) * wob + (a0 - a) * 0.04;
-    x += Math.cos(a) * step; y += Math.sin(a) * step;
-  }
-  return pts;
-}
-
-function strokePath(ctx, pts) {
-  ctx.beginPath();
-  ctx.moveTo(pts[0][0], pts[0][1]);
-  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-  ctx.stroke();
-}
-
-/**
- * Tileable marble. base / vein colours as CSS strings.
- * Returns a canvas.
- */
-export function marbleCanvas({ size = 512, base = '#0c0c0e', cloud = 'rgba(255,255,255,0.04)', cloudDark = 'rgba(0,0,0,0.25)', vein = 'rgba(235,232,225,0.75)', veins = 14, seed = 1, wob = 0.5, width = 1.6, blur = 1.5, branches = 3, dir = null } = {}) {
-  const c = canvas(size, size), ctx = c.getContext('2d');
-  const rnd = mulberry32(seed);
-  ctx.fillStyle = base; ctx.fillRect(0, 0, size, size);
-  // cloudy body
-  for (let i = 0; i < 70; i++) {
-    const x = rnd() * size, y = rnd() * size, r = size * (0.05 + rnd() * 0.25);
-    const col = rnd() < 0.5 ? cloud : cloudDark;
-    wrapDraw(ctx, size, () => {
-      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, col); g.addColorStop(1, 'rgba(0,0,0,0)');
-      ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2);
-    });
-  }
-  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-  // veins: soft halo + sharp core, with thin branches
-  for (let i = 0; i < veins; i++) {
-    const pts = veinPath(rnd, size, 90 + Math.floor(rnd() * 160), wob, dir);
-    const w = width * (0.3 + Math.pow(rnd(), 2) * 2.2);
-    wrapDraw(ctx, size, () => {
-      ctx.filter = `blur(${blur * 2.5}px)`; ctx.strokeStyle = vein; ctx.globalAlpha = 0.35; ctx.lineWidth = w * 4; strokePath(ctx, pts);
-      ctx.filter = `blur(${blur * 0.4}px)`; ctx.globalAlpha = 0.9; ctx.lineWidth = w; strokePath(ctx, pts);
-      ctx.filter = 'none'; ctx.globalAlpha = 1;
-    });
-    // branches
-    for (let b = 0; b < branches; b++) {
-      const s = pts[Math.floor(rnd() * pts.length)];
-      const br = []; let x = s[0], y = s[1], a = rnd() * TAU;
-      for (let k = 0; k < 30 + rnd() * 40; k++) { br.push([x, y]); a += (rnd() - 0.5) * 0.9; x += Math.cos(a) * size / 120; y += Math.sin(a) * size / 120; }
-      wrapDraw(ctx, size, () => { ctx.strokeStyle = vein; ctx.globalAlpha = 0.3; ctx.lineWidth = w * 0.35; strokePath(ctx, br); ctx.globalAlpha = 1; });
-    }
-  }
-  return c;
-}
-
-/** Greyscale tileable vein mask (white veins on black) used as floor detail. */
-export function veinMask(size = 512, seed = 5) {
-  return marbleCanvas({ size, base: '#000', cloud: 'rgba(255,255,255,0.07)', cloudDark: 'rgba(0,0,0,0.0)', vein: 'rgba(255,255,255,1)', veins: 7, seed, wob: 0.22, width: 1.3, blur: 1.2, branches: 1, dir: 0.7 });
-}
-
-/** Warm travertine / limestone for the walls (horizontal banding, pits). */
-export function travertineCanvas(size = 512, seed = 11) {
-  const c = canvas(size, size), ctx = c.getContext('2d');
-  const rnd = mulberry32(seed);
-  const N = makeValueNoise(seed);
-  const img = ctx.createImageData(size, size), d = img.data;
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const u = x / size * 4, v = y / size * 4;
-      const band = N.fbm(u * 0.6, v * 6, 4, 4 * 6) ; // horizontal strata
-      const cl = N.fbm(u * 2, v * 2, 3, 8);
-      const t = band * 0.7 + cl * 0.3;
-      const i = (y * size + x) * 4;
-      d[i] = 196 + t * 40 - 20; d[i + 1] = 176 + t * 36 - 18; d[i + 2] = 140 + t * 30 - 15; d[i + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  // pits and streaks
-  for (let i = 0; i < 260; i++) {
-    const x = rnd() * size, y = rnd() * size, w = 1 + rnd() * 9, h = 0.6 + rnd() * 1.6;
-    wrapDraw(ctx, size, () => { ctx.fillStyle = `rgba(110,88,60,${0.15 + rnd() * 0.3})`; ctx.fillRect(x, y, w, h); });
-  }
-  return c;
-}
-
-/** Macassar ebony: dark streaky wood. */
-export function ebonyCanvas(w = 512, h = 512, seed = 21) {
-  const c = canvas(w, h), ctx = c.getContext('2d');
-  const rnd = mulberry32(seed);
-  const N = makeValueNoise(seed);
-  const img = ctx.createImageData(w, h), d = img.data;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const u = x / w, v = y / h;
-      const warp = N.fbm(u * 3, v * 1.2, 3, 3) * 2.4;
-      const s = Math.sin((u * 18 + warp) * TAU) * 0.5 + 0.5;
-      const s2 = Math.sin((u * 61 + warp * 1.7) * TAU) * 0.5 + 0.5;
-      const fine = N.n2(u * 300, v * 6, 300);
-      let t = Math.pow(s, 2.2) * 0.75 + s2 * 0.15 + fine * 0.15;
-      const i = (y * w + x) * 4;
-      // near black to warm honey brown streaks
-      d[i] = 18 + t * 92; d[i + 1] = 11 + t * 55; d[i + 2] = 7 + t * 28; d[i + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  return c;
-}
-
-/** Translucent amber onyx (backlit) swirls. */
-export function onyxCanvas(w = 512, h = 512, seed = 31) {
-  const c = canvas(w, h), ctx = c.getContext('2d');
-  const N = makeValueNoise(seed);
-  const img = ctx.createImageData(w, h), d = img.data;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
-      const u = x / w * 3, v = y / h * 3;
-      const q = N.fbm(u, v, 4, 12) * 3.0;
-      const r = N.fbm(u + q, v * 0.8 + q * 0.6, 4, 12);
-      const band = Math.sin((r * 9 + u * 0.4) * Math.PI) * 0.5 + 0.5;
-      const t = Math.pow(band, 1.6) * 0.75 + N.fbm(u * 4, v * 4, 2, 48) * 0.35;
-      const i = (y * w + x) * 4;
-      d[i] = 150 + t * 100; d[i + 1] = 104 + t * 105; d[i + 2] = 52 + t * 90; d[i + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-  return c;
-}
 
 /* ------------------------------------------------------------------ */
 /* Floor layout: stone colours for the inlay motifs (brass strips are geometry). */
@@ -257,13 +118,14 @@ export function doorEtchCanvas() {
   const S = 1024, c = canvas(S, S), ctx = c.getContext('2d');
   const N = makeValueNoise(77);
   // brushed polished brass base
-  const img = ctx.createImageData(S, S), d = img.data;
-  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
-    const n = N.n2(x * 0.9, y * 0.01, 256) * 0.6 + N.n2(x * 0.15, y * 0.004, 256) * 0.4;
+  // (the brushing runs down the door, so a few rows, stretched, will do)
+  const R = 16, rows = canvas(S, R), rctx = rows.getContext('2d'), img = rctx.createImageData(S, R), d = img.data;
+  for (let y = 0; y < R; y++) for (let x = 0; x < S; x++) {
+    const n = N.n2(x * 0.9, y * 0.64, 256) * 0.6 + N.n2(x * 0.15, y * 0.26, 256) * 0.4;
     const i = (y * S + x) * 4, l = 0.9 + n * 0.14;
     d[i] = 214 * l; d[i + 1] = 172 * l; d[i + 2] = 102 * l; d[i + 3] = 255;
   }
-  ctx.putImageData(img, 0, 0);
+  rctx.putImageData(img, 0, 0); ctx.drawImage(rows, 0, 0, S, S);
   const etch = 'rgba(40,24,8,0.85)', etchSoft = 'rgba(40,24,8,0.35)';
   const cx = S / 2, cy = S * 0.62;
   // rays (alternating etched / polished wedges)
@@ -584,136 +446,7 @@ export function keyRackCanvas() {
 }
 
 /* ------------------------------------------------------------------ */
-/* City across the street: facade atlas (colour with lit windows baked bright). */
 
-export function facadeCanvas(blocks, seed = 71) {
-  const W = 2048, H = 1024, c = canvas(W, H), ctx = c.getContext('2d');
-  const rnd = mulberry32(seed);
-  ctx.clearRect(0, 0, W, H);
-  const pxm = W / blocks.total; // pixels per metre horizontally
-  const pym = H / 44; // vertical metres covered
-  for (const b of blocks.list) {
-    const x0 = b.x * pxm, w = b.w * pxm, top = H - b.h * pym;
-    const tone = b.tone;
-    ctx.fillStyle = tone; ctx.fillRect(x0, top, w, H - top);
-    // brick/stone noise
-    for (let i = 0; i < w * (H - top) / 90; i++) {
-      ctx.fillStyle = rnd() < 0.5 ? 'rgba(0,0,0,0.18)' : 'rgba(255,220,190,0.04)';
-      ctx.fillRect(x0 + rnd() * w, top + rnd() * (H - top), 3 + rnd() * 6, 1.5);
-    }
-    // cornice
-    ctx.fillStyle = 'rgba(200,180,150,0.22)'; ctx.fillRect(x0, top, w, 5);
-    ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(x0, top + 5, w, 4);
-    // windows
-    const floorH = 3.3 * pym, winW = 1.15 * pxm, winH = 1.8 * pym;
-    const nCols = Math.max(2, Math.floor(b.w / 2.4));
-    const gap = w / nCols;
-    for (let fy = H - 5.2 * pym - winH; fy > top + 10; fy -= floorH) {
-      for (let k = 0; k < nCols; k++) {
-        const wx = x0 + gap * (k + 0.5) - winW / 2;
-        const lit = rnd() < b.lit;
-        if (lit) {
-          const warm = rnd();
-          const col = warm < 0.7 ? `rgb(255,${200 + rnd() * 30},${120 + rnd() * 50})` : warm < 0.9 ? `rgb(255,${160 + rnd() * 30},${80 + rnd() * 30})` : 'rgb(190,215,255)';
-          ctx.fillStyle = col; ctx.fillRect(wx, fy, winW, winH);
-          // blinds / curtains / silhouettes
-          if (rnd() < 0.5) { ctx.fillStyle = 'rgba(60,30,10,0.45)'; for (let s = 0; s < winH; s += 4) ctx.fillRect(wx, fy + s, winW, 1.5); }
-          if (rnd() < 0.25) { ctx.fillStyle = 'rgba(30,15,5,0.7)'; ctx.fillRect(wx + winW * 0.55, fy + winH * 0.3, winW * 0.22, winH * 0.7); }
-          ctx.fillStyle = 'rgba(40,20,5,0.55)'; ctx.fillRect(wx + winW / 2 - 1, fy, 2, winH); ctx.fillRect(wx, fy + winH * 0.45, winW, 2);
-        } else {
-          ctx.fillStyle = `rgb(${8 + rnd() * 8},${10 + rnd() * 8},${16 + rnd() * 10})`; ctx.fillRect(wx, fy, winW, winH);
-          ctx.fillStyle = 'rgba(120,140,180,0.08)'; ctx.fillRect(wx, fy, winW * 0.4, winH);
-        }
-        ctx.fillStyle = 'rgba(190,170,140,0.18)'; ctx.fillRect(wx - 2, fy + winH, winW + 4, 3);
-      }
-    }
-    // fire escape
-    if (b.fire) {
-      ctx.strokeStyle = 'rgba(5,5,6,0.9)'; ctx.lineWidth = 2;
-      const fx = x0 + w * 0.3, fw = w * 0.4;
-      for (let fy = H - 5.6 * pym; fy > top + floorH; fy -= floorH) {
-        ctx.strokeRect(fx, fy - 4, fw, 4);
-        ctx.beginPath(); for (let s = 0; s < fw; s += 5) { ctx.moveTo(fx + s, fy - 4); ctx.lineTo(fx + s, fy - 22); } ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(fx + 6, fy); ctx.lineTo(fx + fw - 6, fy + floorH - 6); ctx.stroke();
-      }
-    }
-    // storefront at street level
-    const sf = 4.4 * pym;
-    ctx.fillStyle = '#0d0b0a'; ctx.fillRect(x0, H - sf, w, sf);
-    const shop = b.shop;
-    if (shop) {
-      const sx0 = x0 + 0.6 * pxm, sy0 = H - sf + 1.1 * pym, sw = w - 1.2 * pxm, sh = sf - 1.5 * pym;
-      // lit interior: bright ceiling, warm back wall, dark floor
-      const g = ctx.createLinearGradient(0, sy0, 0, sy0 + sh);
-      g.addColorStop(0, shop[0]); g.addColorStop(0.18, shop[1]); g.addColorStop(0.55, shop[1]); g.addColorStop(1, '#140b06');
-      ctx.fillStyle = g; ctx.fillRect(sx0, sy0, sw, sh);
-      ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(sx0, sy0 + sh * 0.25, sw, sh * 0.75);
-      // pendant lamps
-      for (let x = sx0 + 0.7 * pxm; x < sx0 + sw; x += 1.5 * pxm) {
-        const rg = ctx.createRadialGradient(x, sy0 + 6, 0, x, sy0 + 6, 0.9 * pxm);
-        rg.addColorStop(0, 'rgba(255,240,200,0.9)'); rg.addColorStop(1, 'rgba(255,200,120,0)');
-        ctx.fillStyle = rg; ctx.fillRect(x - pxm, sy0, 2 * pxm, 1.2 * pxm);
-        ctx.fillStyle = '#fff6dc'; ctx.fillRect(x - 3, sy0 + 3, 6, 5);
-      }
-      // counter with a bright top edge, stools and patrons in silhouette
-      const cy = sy0 + sh * 0.62;
-      ctx.fillStyle = '#1a0f08'; ctx.fillRect(sx0, cy, sw, sh * 0.38);
-      ctx.fillStyle = 'rgba(255,220,160,0.55)'; ctx.fillRect(sx0, cy, sw, 2);
-      ctx.fillStyle = '#0a0604';
-      for (let x = sx0 + 10; x < sx0 + sw - 10; x += 14 + rnd() * 30) {
-        if (rnd() < 0.55) {
-          const hy = cy - 10 - rnd() * 8;
-          ctx.beginPath(); ctx.arc(x, hy - 9, 5.5, 0, TAU); ctx.fill();
-          ctx.beginPath(); ctx.roundRect(x - 9, hy - 3, 18, cy - hy + 14, 5); ctx.fill();
-        } else { ctx.fillRect(x - 1, cy + 4, 2, 14); ctx.fillRect(x - 6, cy + 2, 12, 3); }
-      }
-      // mullions and a diagonal sheen on the glass
-      ctx.fillStyle = 'rgba(10,8,6,0.9)';
-      for (let x = sx0; x <= sx0 + sw; x += 1.6 * pxm) ctx.fillRect(x, sy0, 3, sh);
-      ctx.fillRect(sx0, sy0, sw, 3);
-      ctx.fillStyle = 'rgba(255,255,255,0.05)';
-      for (let k = 0; k < 4; k++) { const xx = sx0 + rnd() * sw; ctx.beginPath(); ctx.moveTo(xx, sy0); ctx.lineTo(xx + 18, sy0); ctx.lineTo(xx - 22, sy0 + sh); ctx.lineTo(xx - 40, sy0 + sh); ctx.fill(); }
-      // awning
-      ctx.fillStyle = b.awning || '#5a1414';
-      ctx.beginPath(); ctx.moveTo(x0 + 0.3 * pxm, H - sf + 0.2 * pym); ctx.lineTo(x0 + w - 0.3 * pxm, H - sf + 0.2 * pym); ctx.lineTo(x0 + w - 0.1 * pxm, H - sf + 1.2 * pym); ctx.lineTo(x0 + 0.1 * pxm, H - sf + 1.2 * pym); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,0.08)';
-      for (let x = x0 + 0.3 * pxm; x < x0 + w; x += 0.8 * pxm) ctx.fillRect(x, H - sf + 0.2 * pym, 0.4 * pxm, 1 * pym);
-    }
-    // water tower on some roofs
-    if (b.tower) {
-      const tx = x0 + w * 0.6, ty = top;
-      ctx.fillStyle = '#07070a';
-      ctx.fillRect(tx - 18, ty - 50, 36, 34);
-      ctx.beginPath(); ctx.moveTo(tx - 22, ty - 50); ctx.lineTo(tx, ty - 66); ctx.lineTo(tx + 22, ty - 50); ctx.fill();
-      ctx.fillRect(tx - 16, ty - 16, 3, 16); ctx.fillRect(tx + 13, ty - 16, 3, 16); ctx.fillRect(tx - 2, ty - 16, 3, 16);
-    }
-  }
-  const t = tex(c, { clamp: true });
-  t.minFilter = THREE.LinearMipmapLinearFilter;
-  return t;
-}
-
-/** Neon sign texture: glowing strokes on transparent (used additively). */
-export function neonCanvas(text, { w = 1024, h = 256, color = '#ff4fa8', size = 150, font = FONT_DISPLAY, weight = 700, italic = false, tracking = 10 } = {}) {
-  const c = canvas(w, h), ctx = c.getContext('2d');
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.font = `${italic ? 'italic ' : ''}${weight} ${size}px ${font}`;
-  ctx.letterSpacing = `${tracking}px`;
-  ctx.lineJoin = 'round';
-  // glow halo
-  ctx.shadowColor = color; ctx.shadowBlur = 40;
-  ctx.strokeStyle = color; ctx.lineWidth = 10; ctx.globalAlpha = 0.6;
-  ctx.strokeText(text, w / 2, h / 2);
-  ctx.shadowBlur = 14; ctx.globalAlpha = 1; ctx.lineWidth = 6;
-  ctx.strokeText(text, w / 2, h / 2);
-  // hot core
-  ctx.shadowBlur = 0; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.2; ctx.globalAlpha = 0.9;
-  ctx.strokeText(text, w / 2, h / 2);
-  ctx.letterSpacing = '0px';
-  return tex(c, { clamp: true });
-}
-
-/** Rain drops / rivulets on glass are done in a shader; this is a soft glow sprite. */
 export function glowCanvas(size = 128, stops = [[0, 'rgba(255,255,255,1)'], [0.25, 'rgba(255,255,255,0.35)'], [1, 'rgba(255,255,255,0)']]) {
   const c = canvas(size, size), ctx = c.getContext('2d');
   const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
