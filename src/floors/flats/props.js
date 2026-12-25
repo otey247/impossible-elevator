@@ -4,6 +4,8 @@ import { GLSL_NOISE, mulberry32, Simplex } from '../../core/noise.js';
 import { clipShader } from '../common.js';
 import { GRADIENT_GLSL, SKY_U } from './sky.js';
 
+const { uGrad, uRing, uBelow, uGlow } = SKY_U, HAZE_U = { uGrad, uRing, uBelow, uGlow };
+
 const ni = (g) => (g.index ? g.toNonIndexed() : g);
 const TAU = Math.PI * 2;
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
@@ -43,7 +45,7 @@ function tube(pts, radius, seg = 24, radial = 8, closed = false) {
  */
 export function prop(mat, { color = '', pars = '', vPars = '', vBegin = '', nBegin = '', through = 0, uniforms = {}, noise = false } = {}) {
   mat.onBeforeCompile = (s) => {
-    Object.assign(s.uniforms, { uGrad: SKY_U.uGrad }, uniforms);
+    Object.assign(s.uniforms, HAZE_U, uniforms);
     s.vertexShader = s.vertexShader
       .replace('#include <common>', `#include <common>\nvarying vec3 vLP; varying vec3 vWorld;\n${vPars}`)
       .replace('#include <beginnormal_vertex>', `#include <beginnormal_vertex>\n${nBegin}`)
@@ -53,10 +55,10 @@ export function prop(mat, { color = '', pars = '', vPars = '', vBegin = '', nBeg
       .replace('#include <common>', `#include <common>\nvarying vec3 vLP; varying vec3 vWorld;\n${noise ? GLSL_NOISE : ''}\n${GRADIENT_GLSL}\n${pars}`)
       .replace('#include <color_fragment>', `#include <color_fragment>\n${color}`)
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
-        ${through ? `{ vec3 wn = inverseTransformDirection(normal, viewMatrix); totalEmissiveRadiance += diffuseColor.rgb * vec3(1.5, 0.50, 0.17) * ${through.toFixed(2)} * smoothstep(0.15, -0.9, dot(wn, vec3(FL_SUNXZ.x, 0.02, FL_SUNXZ.y))); }` : ''}`)
+        ${through ? `{ vec3 wn = inverseTransformDirection(normal, viewMatrix); totalEmissiveRadiance += diffuseColor.rgb * vec3(1.5, 0.50, 0.17) * ${through.toFixed(2)} * (1.0 - smoothstep(-0.9, 0.15, dot(wn, vec3(FL_SUNXZ.x, 0.02, FL_SUNXZ.y)))) * flDay(flNight(vWorld)); }` : ''}`)
       .replace('#include <opaque_fragment>', `#include <opaque_fragment>
-        { vec3 toP = vWorld - cameraPosition; float d = length(toP); vec3 dir = toP / d; dir.y = 0.008 + abs(dir.y);
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, flGradient(normalize(dir)), (1.0 - exp(-d * 0.0011)) * gl_FragColor.a); }`);
+        { vec3 toP = vWorld - cameraPosition; float d = length(toP); vec3 dir = toP / d; dir.y = 0.008 + abs(dir.y); dir = normalize(dir); float night = flNight(vWorld);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, flGradient(dir) * flDay(night) + flNightSky(dir) * night, (1.0 - exp(-d * 0.0011)) * gl_FragColor.a); }`);
   };
   const key = 'flats' + JSON.stringify([color, pars, vPars, vBegin, nBegin, through, noise]);
   mat.customProgramCacheKey = () => key;
@@ -247,12 +249,12 @@ export function telegraphLine({ from, az, count, gap }) {
   });
   // a wire is far thinner than a pixel: draw one pixel and thin out its weight instead
   const wire = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(wires, 3)), clipShader({
-    uniforms: { uGrad: SKY_U.uGrad },
+    uniforms: HAZE_U,
     vertexShader: `varying vec3 vP; varying float vW; void main() { vP = position; vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
       // @clip
       vW = min(1.0, 16.0 / -mvPosition.z); gl_Position = projectionMatrix * mvPosition; }`,
     fragmentShader: `varying vec3 vP; varying float vW; ${GRADIENT_GLSL}
-      void main() { vec3 d = normalize(vP - cameraPosition); gl_FragColor = vec4(mix(vec3(0.02, 0.014, 0.018), flGradient(vec3(d.x, 0.02, d.z)), 0.18 + 0.12 * max(dot(d.xz, FL_SUNXZ), 0.0)), vW * 0.85); }`,
+      void main() { vec3 d = normalize(vP - cameraPosition); gl_FragColor = vec4(mix(vec3(0.02, 0.014, 0.018), flGradient(vec3(d.x, 0.02, d.z)), 0.18 + 0.12 * max(dot(d.xz, FL_SUNXZ), 0.0)) * (1.0 - 0.85 * flNight(vP)), vW * 0.85); }`,
     transparent: true, depthWrite: false,
   }));
   wire.name = 'wires'; wire.renderOrder = 11;

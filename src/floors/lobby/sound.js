@@ -20,16 +20,20 @@ export function lobbySound(world, L) {
     audio.noiseLoop(bed, { type: 'pink', filter: 'bandpass', freq: 420, Q: 0.5, gain: 0.008 });
 
     /* rain on the glass (three positional sources across the entrance) */
+    let rainLevel = 1; const wet = [];
+    snd.rain = (v) => { if (Math.abs(v - rainLevel) < 0.01) return; rainLevel = v; for (const g of wet) g.gain.setTargetAtTime(v, audio.now, 0.15); };
     const rainSrcs = [
       audio.spatial(world, new THREE.Vector3(0, 3.0, -21.2), { refDistance: 4, rolloff: 0.9 }),
       audio.spatial(world, new THREE.Vector3(-6.6, 3.0, -21.2), { refDistance: 2.5, rolloff: 1 }),
       audio.spatial(world, new THREE.Vector3(6.6, 3.0, -21.2), { refDistance: 2.5, rolloff: 1 }),
     ];
-    rainSrcs.forEach((s, i) => {
+    rainSrcs.forEach((src, i) => {
+      const s = { node: ctx.createGain() }; s.node.connect(src.node); wet.push(s.node);
       audio.noiseLoop(s.node, { type: 'pink', filter: 'highpass', freq: 2600, gain: i ? 0.035 : 0.05, lfoRate: 0.11 + i * 0.03, lfoDepth: 0.25 });
       audio.noiseLoop(s.node, { type: 'pink', filter: 'bandpass', freq: 1100, Q: 0.7, gain: i ? 0.03 : 0.045, lfoRate: 0.07, lfoDepth: 0.3 });
     });
     audio.every(bus, 0.03, 0.08, (t) => {
+      if (Math.random() > rainLevel) return;
       const s = rainSrcs[Math.floor(Math.random() * 3)];
       audio.burst(s.node, { time: t, dur: 0.008 + Math.random() * 0.012, freq: 2500 + Math.random() * 5000, Q: 3, gain: 0.012 + Math.random() * 0.03 });
     });
@@ -84,7 +88,7 @@ export function lobbySound(world, L) {
     let nextTick = Math.ceil(audio.now) + 0.0, tock = 0;
     setInterval(() => {
       while (nextTick < audio.now + 0.2) {
-        if (audible() && nextTick > audio.now) {
+        if (audible() && nextTick > audio.now && !snd.stopped) {
           const f = tock ? 2300 : 2950;
           audio.burst(clockSrc.node, { time: nextTick, dur: 0.018, freq: f, Q: 9, gain: 0.12 });
           audio.burst(clockSrc.node, { time: nextTick, dur: 0.05, freq: 600, Q: 4, gain: 0.04 });
@@ -107,6 +111,8 @@ export function lobbySound(world, L) {
     jazz.start();
     snd.jazz = jazz;
 
+    snd.fold = foldSound(audio, { bed, city, farRight, above: audio.spatial(world, new THREE.Vector3(2, 26, -46), { refDistance: 12, rolloff: 0.6 }) });
+
     /* desk bell */
     snd.bellSrc = audio.spatial(world, L.bell.clone(), { refDistance: 1.6, rolloff: 1 });
     snd.ready = true;
@@ -121,6 +127,36 @@ export function lobbySound(world, L) {
   };
 
   return snd;
+}
+
+/** What is heard while the city turns over (see fold.js for when). */
+function foldSound(audio, { bed, city, farRight, above }) {
+  const ctx = audio.ctx, room = [[0, 5, -9.5], [6.2, 0.8, -11], [-7, 1.2, -11]].map((p) => audio.spatial(city.world, new THREE.Vector3(...p), { refDistance: 3, rolloff: 0.9 }));
+  /** Tones that slide from one pitch to another while they sound. */
+  const slide = (dest, { type = 'sine', partials = [[1, 1]], from, to, dur, gain, attack = 0.005, hold = 0, cutoff = 6000, at = 0 }) => {
+    const t = audio.now + at, g = ctx.createGain(), lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = cutoff; lp.connect(g).connect(dest);
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(gain, t + attack); g.gain.setValueAtTime(gain, t + attack + hold); g.gain.exponentialRampToValueAtTime(0.0004, t + dur);
+    for (const [r, a] of partials) { const o = ctx.createOscillator(), og = ctx.createGain(); o.type = type; og.gain.value = a; o.frequency.setValueAtTime(from * r, t); o.frequency.exponentialRampToValueAtTime(to * r, t + dur); o.connect(og).connect(lp); o.start(t); o.stop(t + dur + 0.05); }
+  };
+  const BELL = [[1, 1], [2.6, 0.4], [4.1, 0.2]], groan = (dest, f, dur) => {
+    for (let i = 0; i < 8; i++) audio.burst(dest, { time: audio.now + Math.random() * dur, dur: 0.3 + Math.random() * 0.6, freq: f * (0.8 + Math.random() * 0.8), sweepTo: f * (0.55 + Math.random() * 0.3), Q: 9, type: 'bandpass', gain: 0.5, noise: 'brown', attack: 0.08 });
+    audio.burst(bed, { dur: dur * 1.4, freq: 74, sweepTo: 36, Q: 0.9, type: 'lowpass', gain: 0.6, attack: dur * 0.5, noise: 'brown' });
+  };
+  const chord = (notes, dur, gain) => notes.forEach((n, i) => slide(bed, { type: i ? 'sine' : 'triangle', from: n, to: n * 1.004, dur, gain: gain / notes.length, attack: dur * 0.4, hold: dur * 0.15, at: i * 0.35, cutoff: 1800 }));
+  const chink = (n, gain) => { for (let i = 0; i < n; i++) audio.bell(room[i % 3].node, { time: audio.now + Math.random() * 1.6, freq: 2300 + Math.random() * 3400, dur: 0.25 + Math.random() * 0.7, gain: gain * (0.4 + Math.random() * 0.6), partials: [[1, 1], [2.7, 0.35]] }); };
+  const horn = (dest, from, to, gain) => { for (const k of [1, 1.26]) slide(dest, { type: 'square', from: from * k, to: to * k, dur: 2.6, gain, attack: 0.04, hold: 1.1, cutoff: 900 }); };
+  return {
+    bell: () => { for (let k = 0; k < 2; k++) slide(farRight.node, { partials: BELL, from: 1180, to: 1180 * (k ? 0.62 : 0.86), dur: 2.4, gain: 0.05, at: k * 0.34 }); },
+    horn: () => horn(farRight.node, 330, 205, 0.016),
+    chink: () => chink(9, 0.05), ring: () => chink(16, 0.05),
+    lift: () => { groan(city.node, 95, 5); chord([65.4, 98, 130.8, 196], 13, 0.26); },
+    groan: () => groan(above.node, 120, 4),
+    over: () => { groan(above.node, 70, 3); audio.bell(above.node, { freq: 98, dur: 7, gain: 0.18 }); chord([98, 146.8, 220, 293.7, 440], 15, 0.24); },
+    tram: () => { for (let k = 0; k < 2; k++) slide(above.node, { partials: BELL, from: 1180 * 0.8, to: 1180, dur: 1.8, gain: 0.07, at: k * 0.3 }); audio.burst(above.node, { dur: 5, freq: 260, sweepTo: 420, Q: 1.2, gain: 0.22, attack: 2, noise: 'brown' }); },
+    call: () => horn(above.node, 240, 330, 0.02),
+    lower: () => { groan(city.node, 90, 5); chord([87.3, 130.8, 196, 261.6], 14, 0.24); },
+    home: () => { for (let k = 0; k < 2; k++) audio.bell(farRight.node, { time: audio.now + k * 0.28, freq: 1180, dur: 1.4, gain: 0.05, partials: BELL }); },
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -150,6 +186,7 @@ class Gramophone {
     this.hiss = hiss;
     this.dest = dest;
     this.bpm = 112;
+    this.drag = 1; // below 1 the turntable is losing speed
     this.step = 0; this.nextTime = 0;
     // F major: Fmaj7 D7 Gm7 C7 | Am7 D7 Gm7 C7 | Fmaj7 F7 Bbmaj7 Bbm6 | Am7 D7 Gm7 C7
     this.prog = [
@@ -169,7 +206,7 @@ class Gramophone {
 
   _schedule() {
     const ctx = this.audio.ctx;
-    const beat = 60 / this.bpm;
+    const beat = 60 / (this.bpm * this.drag);
     while (this.nextTime < ctx.currentTime + 0.25) {
       if (this.audible()) this._beat(this.step, this.nextTime, beat);
       this.nextTime += beat;
@@ -225,7 +262,7 @@ class Gramophone {
   }
 
   _bass(t, n, dur) {
-    const ctx = this.audio.ctx, f = NOTE(n);
+    const ctx = this.audio.ctx, f = NOTE(n) * this.drag;
     const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = f;
     const o2 = ctx.createOscillator(); o2.type = 'sine'; o2.frequency.value = f * 2;
     const g2 = ctx.createGain(); g2.gain.value = 0.25;
@@ -237,7 +274,7 @@ class Gramophone {
   }
 
   _piano(t, n, vel, dur) {
-    const ctx = this.audio.ctx, f = NOTE(n);
+    const ctx = this.audio.ctx, f = NOTE(n) * this.drag;
     const g = ctx.createGain();
     g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.09 * vel, t + 0.004); g.gain.exponentialRampToValueAtTime(0.02 * vel, t + 0.4); g.gain.exponentialRampToValueAtTime(0.0005, t + dur + 0.4);
     g.connect(this.mix);
@@ -249,7 +286,7 @@ class Gramophone {
   }
 
   _clarinet(t, n, dur) {
-    const ctx = this.audio.ctx, f = NOTE(n);
+    const ctx = this.audio.ctx, f = NOTE(n) * this.drag;
     const o = ctx.createOscillator(); o.type = 'square'; o.frequency.value = f;
     const vib = ctx.createOscillator(); vib.frequency.value = 5.2; const vg = ctx.createGain(); vg.gain.setValueAtTime(0, t); vg.gain.linearRampToValueAtTime(f * 0.006, t + 0.25);
     vib.connect(vg).connect(o.frequency);

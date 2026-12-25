@@ -58,10 +58,11 @@ export function bronzeMaterial(kind = 0) {
         float mask = smoothstep(0.15, 0.55, snoise(p * 0.8 + 3.0) * 0.7 + low * 0.75 - 0.25);
         vec2 w = worley2(q * 15.0);
         float rad = 0.32 + 0.16 * fract(w.y * 13.0);
-        float occ = step(0.3, w.y) * mask;
+        float occ = step(0.3, w.y) * mask, far = smoothstep(1.4, 4.2, length(vDeepWP - cameraPosition)); // from afar only their mean colour is left
+        c = mix(c, vec3(0.27, 0.26, 0.21), mask * far * 0.45); occ *= 1.0 - far;
         float cone = smoothstep(rad, rad * 0.25, w.x) * occ;
         float pit = smoothstep(rad * 0.3, rad * 0.12, w.x) * occ;
-        vec3 bc = vec3(0.62, 0.6, 0.53) * (0.75 + 0.35 * fract(w.y * 7.0));
+        vec3 bc = mix(vec3(0.44, 0.41, 0.33), vec3(0.17, 0.19, 0.12), smoothstep(0.35, 0.9, fract(w.y * 7.0) * 0.7 + n3 * 0.3));
         c = mix(c, bc * (0.75 + 0.35 * cone), smoothstep(0.0, 0.25, cone));
         c = mix(c, vec3(0.05, 0.05, 0.045), pit * 0.85);
         m *= 1.0 - smoothstep(0.0, 0.2, cone); rgh = mix(rgh, 0.9, smoothstep(0.0, 0.2, cone));

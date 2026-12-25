@@ -7,7 +7,7 @@ each map is resampled into the frame of the ground track and sharpened two octav
 every small patch looks for the terrain (or cloud) elsewhere on the planet that looks the same one
 octave coarser, and borrows its fine structure.
 
-    python3 scripts/bake/orbit/earth.py <day|relief|lights|clouds|all>
+    python3 scripts/bake/orbit/earth.py <day|split|relief|lights|clouds|all>
 """
 import os, sys
 import numpy as np
@@ -265,7 +265,18 @@ def day_out():
     reef = np.clip(near * (0.6 + 0.6 * fbm(W, H, 120, 5, 5, 0.6)), 0, 1)[..., None]
     sea = deep * (1 - reef) + np.array([0.10, 0.36, 0.41]) * reef
     img = b * (1 - m[..., None]) + sea * m[..., None]
-    save('ground', img, 82)
+    Image.fromarray((np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8)).save(f'{TMP}/ground.png')
+    split()
+
+
+def split():
+    """
+    The ground as brightness at full size and colour at a third of it. That is all a WebP keeps of a picture anyway,
+    and it lets the floor put brightness, relief, cloud and lights into the four channels of one image.
+    """
+    img = np.asarray(Image.open(f'{TMP}/ground.png').convert('RGB')).astype(np.float32) / 255
+    save('ground', img @ np.array([0.299, 0.587, 0.114], np.float32), 84)
+    save('tint', resize(img, W // 3, H // 3, Image.BOX), 84)
 
 
 # ------------------------------------------------------------------ relief
@@ -389,7 +400,7 @@ def lights():
     out = fine * 0.62 + towns * 0.9 + roads * 0.30 + villages
     out *= 1 - sea * 0.985
     out = np.clip(out, 0, 2) / 2
-    save('lights', np.sqrt(out), 78)
+    save('lights', resize(np.sqrt(out), W, H, Image.BOX), 82)
 
 
 # ------------------------------------------------------------------ weather

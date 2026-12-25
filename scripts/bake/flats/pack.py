@@ -1,6 +1,7 @@
 """Turns the renders of sky.cpp into the files the floor ships.
 python3 pack.py <renderDir> <W> <H> <assetDir>
-clouds.webp   cloud light, already weighted by cover; stored as log2(1 + 24 c) / LOG_MAX
+clouds.webp   brightness of the cloud light, already weighted by cover; stored as log2(1 + 24 c) / LOG_MAX, the mean of the three channels
+tint.webp     its colour, a quarter the size: how far each channel lies from that mean, / 0.7 + 0.5 (one channel large and three small take a third of the memory)
 cover.webp    how much of the sky behind is hidden
 light.webp    red: sunlight left in the low haze (shafts); green: glow of a flash inside the far storm;
               blue: how much of a cloud the haze in front lets through
@@ -45,7 +46,11 @@ col = sun * SUNK * np.array([1.22, 1.06, 1.02]) + sky * SUNK * np.array([.70, .8
 col = np.maximum(col, 0)
 enc = np.clip(np.log2(1 + 24 * col) / LOG_MAX, 0, 1)
 rng = np.random.default_rng(1)
-Image.fromarray(np.uint8(np.clip(enc * 255 + rng.random(enc.shape) * .9, 0, 255))).save(out + '/clouds.webp', quality=int(os.environ.get('Q', 74)), method=6)
+lum = enc.mean(-1); weight = np.exp2(lum * LOG_MAX) - .98
+small = lambda a: np.asarray(Image.fromarray(a.astype(np.float32), 'F').resize((W // 4, H // 4), Image.BOX))
+tint = np.stack([small((enc[..., i] - lum) * weight) / small(weight) for i in range(3)], -1)
+Image.fromarray(np.uint8(np.clip(lum * 255 + rng.random(lum.shape) * .9, 0, 255))).save(out + '/clouds.webp', quality=80, method=6)
+Image.fromarray(np.uint8(np.clip(tint / .7 + .5, 0, 1) * 255 + .5)).save(out + '/tint.webp', quality=88, method=6)
 Image.fromarray(np.uint8(np.clip(cover * 255 + .5, 0, 255))).save(out + '/cover.webp', quality=62, method=6)
 sh = gaussian_filter(np.fromfile(src + '/shafts.f32', np.float32).reshape(90, 720), [.8, 1.1], mode=['nearest', 'wrap'])
 b = np.fromfile(src + '/bolt.f32', np.float32).reshape(H // 3, W // 3); b = gaussian_filter(np.minimum(b, median_filter(b, 5) * 3 + 1e-3), 1.4)

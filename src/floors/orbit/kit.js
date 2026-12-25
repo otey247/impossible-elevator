@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { mulberry32 } from '../../core/noise.js';
-import { solarTextures, decalTexture, windowTexture, DECAL } from './textures.js';
+import { solarTextures, decalTexture, windowTexture, wearTexture, DECAL } from './textures.js';
 
 /*
  * What the station is made of: materials, and a `Kit` that collects parts by material and merges them,
@@ -26,6 +26,30 @@ function relief(mat, map, scale = 1, tone = 1) {
       `vec3 mapN = texture2D( normalMap, vNormalMapUv ).xyz; diffuseColor.rgb *= mix(1.0, mapN.z, ${tone.toFixed(2)}); mapN.xy = mapN.xy * 2.0 - 1.0; mapN.z = sqrt(max(1.0 - dot(mapN.xy, mapN.xy), 0.0));`));
   };
   mat.customProgramCacheKey = () => `orbit-relief${tone}`;
+  return mat;
+}
+
+let wear = null;
+/**
+ * Paint and metal that people have worked with: grime, scratches down to the bright metal, and hand marks that only show
+ * where light glances off. Laid over the part from the side each face looks to, so nothing needs texture coordinates.
+ */
+export function worn(mat, { grime = 0.45, scratch = 0.5, touch = 0.35, tiles = 1.1 } = {}) {
+  wear ??= wearTexture();
+  mat.onBeforeCompile = (s) => {
+    s.uniforms.tWear = { value: wear };
+    s.vertexShader = s.vertexShader.replace('void main() {', 'varying vec3 vPart, vFace;\nvoid main() {').replace('#include <begin_vertex>', '#include <begin_vertex>\n\tvPart = position; vFace = abs(normal);');
+    s.fragmentShader = s.fragmentShader
+      .replace('void main() {', 'uniform sampler2D tWear; varying vec3 vPart, vFace;\nvoid main() {')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        vec2 wearAt = vFace.x > vFace.y && vFace.x > vFace.z ? vPart.zy : vFace.y > vFace.z ? vPart.xz : vPart.xy;
+        vec3 used = texture2D(tWear, wearAt * ${tiles.toFixed(2)}).rgb;
+        float dirt = smoothstep(0.35, 0.95, used.r);
+        diffuseColor.rgb *= 1.0 - ${grime.toFixed(2)} * dirt; diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.5 + vec3(0.12), used.g * ${scratch.toFixed(2)});`)
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor = clamp(roughnessFactor + dirt * ${(grime * 0.45).toFixed(3)} - used.g * ${(scratch * 0.25).toFixed(3)} + used.b * ${touch.toFixed(2)} * (0.75 - roughnessFactor), 0.05, 1.0);`);
+  };
+  mat.customProgramCacheKey = () => `orbit-worn${grime},${scratch},${touch},${tiles}`;
   return mat;
 }
 
@@ -55,12 +79,13 @@ export function stationMaterials(env, tex) {
     suit: relief(S({ color: 0xd6d3cb, roughness: 0.9 }), tex.foil, 0.2, 0.45),
     visor: S({ color: 0xe8a13a, roughness: 0.12, metalness: 1 }),
     red: S({ color: 0x9c1f16, roughness: 0.8 }),
-    grate: S({ color: 0x84878c, roughness: 0.68, metalness: 0.35 }),
-    alu: S({ color: 0xaeb1b6, roughness: 0.42, metalness: 0.85 }),
-    white: S({ color: 0xb4b6b9, roughness: 0.5 }),
-    grey: S({ color: 0x5b5e63, roughness: 0.55, metalness: 0.4 }),
-    dark: S({ color: 0x15161a, roughness: 0.5, metalness: 0.2 }),
-    rail: S({ color: 0xc28f36, roughness: 0.38, metalness: 0.8 }),
+    grate: worn(S({ color: 0x84878c, roughness: 0.68, metalness: 0.35 }), { tiles: 0.7 }),
+    alu: worn(S({ color: 0xaeb1b6, roughness: 0.42, metalness: 0.85 }), { grime: 0.4 }),
+    white: worn(S({ color: 0xb4b6b9, roughness: 0.5 }), { grime: 0.42, scratch: 0.3 }),
+    grey: worn(S({ color: 0x5b5e63, roughness: 0.55, metalness: 0.4 })),
+    dark: worn(S({ color: 0x15161a, roughness: 0.5, metalness: 0.2 }), { grime: 0.2, scratch: 0.6 }),
+    rail: worn(S({ color: 0xc28f36, roughness: 0.38, metalness: 0.8 }), { grime: 0.55, scratch: 0.6, tiles: 1.7 }),
+    strap: worn(S({ color: 0x2c3f63, roughness: 0.92 }), { grime: 0.3, scratch: 0.1, touch: 0, tiles: 6 }),
     cable: S({ color: 0xb9b5a8, roughness: 0.7 }),
     solar: solarMaterial(plain),
     decal: S({ map: decalTexture(), transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, roughness: 0.6 }),

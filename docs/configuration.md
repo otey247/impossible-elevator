@@ -8,7 +8,7 @@ The app has no environment variables and no configuration file. Visitors change 
 | --- | --- | --- |
 | Sound | On | Mutes everything, including announcements. Shortcut: M |
 | Captions | On | Shows announcements as text. Screen readers receive them either way |
-| Reduce motion and flicker | The system setting | Removes head bob, shake, sway, flicker and image tearing. Floor 13 shows a still view in place of the long camera move |
+| Reduce motion and flicker | The system setting | Removes head bob, shake, sway, flicker and image tearing. The impossible moments lose their shake and sway, and the visitor stays on the ground. Floor 13 shows a still view in place of the long camera move |
 | Look speed | 100% | Scales mouse, touch and keyboard turning, from 40% to 200% |
 
 Settings and visited floors are stored in `localStorage` under the key `impossible-elevator`. If storage is blocked, they last until the page closes. The code is in `src/core/settings.js`.

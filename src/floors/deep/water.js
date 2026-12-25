@@ -87,7 +87,7 @@ export function shafts(sun, { steps = 30, far = 64 } = {}) {
         float beam = textureLod(uLight, q, 0.0).g;
         float phase = 0.13 + 0.30 / pow(1.36 - 1.2 * c, 1.3); // looking up the beams they blaze
         vec3 sunlit = vec3(0.26, 0.86, 0.98) * exp(-depth * vec3(0.05, 0.022, 0.018)) * exp(-d * uAbsorb);
-        return vec4(sunlit * (0.03 + 2.1 * beam * beam) * phase * sunVisible(p) * 0.075, 0.0);
+        return vec4(sunlit * (0.03 + 2.1 * beam * beam) * phase * sunVisible(p) * 0.075 * (1.0 - 0.8 * uGloom), 0.0);
       }`,
   };
 }

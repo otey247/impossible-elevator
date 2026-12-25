@@ -1,4 +1,5 @@
 // Load the app once, then visit every floor: cab view (doors open) + outside view.
+// Outside means a few steps out; on floor -3 that is the middle of the old car.
 // node scripts/tour.mjs [outPrefix] [w] [h]   env: BASE, ONLY (comma ids), VIEWS (hero,out)
 import { mkdirSync } from 'node:fs';
 import { launch } from './browser.mjs';
@@ -27,7 +28,7 @@ for (const id of ids) {
       app.cab.display.set({ floor: f.label, name: f.name.toUpperCase(), dir: 0 });
       const V = player.pos.constructor;
       if (v === 'hero') { player.setWorld(app.cabWorld, new V(0, 0, 1.6), 0); player.pitch = 0; }
-      else { const p = new V(0, 0, -3.2).applyMatrix4(f.landing.anchor); player.setWorld(f.world, p, 0); player.yaw = Math.atan2(-f.landing.anchor.elements[8], -f.landing.anchor.elements[10]) + Math.PI; player.pitch = 0.04; }
+      else { const p = new V(0, 0, id === '-3' ? -1.2 : -3.2).applyMatrix4(f.landing.anchor); player.setWorld(f.world, p, 0); player.yaw = Math.atan2(-f.landing.anchor.elements[8], -f.landing.anchor.elements[10]) + Math.PI; player.pitch = 0.04; }
       const t = performance.now();
       await window.__advance(0.6);
       const r = window.__app.renderer.info.render;

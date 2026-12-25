@@ -11,6 +11,7 @@ import woodUrl from '../../assets/polar/wood.webp?url';
 import mountainsUrl from '../../assets/polar/mountains.webp?url';
 import mountainsBin from '../../assets/polar/mountains.bin?url';
 import bergsUrl from '../../assets/polar/bergs.webp?url';
+import copperUrl from '../../assets/polar/copper.webp?url';
 
 /* Everything the bakes in scripts/bake/polar produced, unpacked. */
 
@@ -94,9 +95,9 @@ function unpackShip(bytes) {
 export async function loadPolar({ quality, renderer }) {
   const aniso = Math.min(quality === 'high' ? 8 : 4, renderer.capabilities.getMaxAnisotropy());
   const plain = { srgb: false, flipY: false, aniso: 4 };
-  const [field, ship, shipLight, snow, ice, wood, mountains, layers, bergs] = await Promise.all([
+  const [field, ship, shipLight, snow, ice, wood, mountains, layers, bergs, copper] = await Promise.all([
     inflate(fieldUrl).then(surveyField), inflate(shipUrl).then(unpackShip), loadTexture(shipLightUrl, plain), planes(snowUrl, aniso), planes(iceUrl, aniso), planes(woodUrl, aniso),
-    loadTexture(mountainsUrl, plain), loadBytes(mountainsBin), loadTexture(bergsUrl, plain),
+    loadTexture(mountainsUrl, plain), loadBytes(mountainsBin), loadTexture(bergsUrl, plain), loadTexture(copperUrl, { ...plain, aniso, repeat: true }),
   ]);
-  return { field, ship, shipLight, snow, ice, wood, mountains, layers, bergs };
+  return { field, ship, shipLight, snow, ice, wood, mountains, layers, bergs, copper };
 }

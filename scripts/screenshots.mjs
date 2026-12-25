@@ -11,6 +11,7 @@ const names = process.argv.slice(2);
 const HERO = { viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1.25 };
 const WIDE = { viewport: { width: 1120, height: 632 }, deviceScaleFactor: 1.25 };
 const PHONE = devices['iPhone 13'];
+const AT = process.env.AT && Number(process.env.AT); // another second of the moment, to try
 
 const browser = await launch();
 /** Start as a returning visitor, so first-use hints and captions stay out of the picture. */
@@ -26,6 +27,7 @@ async function open(options, visited = []) {
 }
 const advance = (page, sec) => page.evaluate((s) => window.__advance(s, 1 / 20), sec);
 const press = (page, id) => page.evaluate((i) => window.__app.app.elevator.press(i), id);
+const seek = (page, t) => page.evaluate((s) => window.__app.app.elevator.current.world.moment.seek(s), t);
 /** Show the large floor title again: it fades by the clock, and software rendering is slow. */
 const card = (page) => page.evaluate(() => { const { app, hud } = window.__app; hud.floorCard(app.elevator.current); });
 async function save(page, name) {
@@ -33,17 +35,17 @@ async function save(page, name) {
   await page.screenshot({ path: `${OUT}/${name}.png` });
   console.log('saved', name);
 }
-/** Ride to a floor, optionally step out to a spot in front of its doors. */
-async function visit(page, id, out) {
+/** Ride to a floor and step out to a spot in front of its doors, `moment` seconds into the impossible thing that happens there. */
+async function visit(page, id, out, moment) {
   await press(page, id);
   await advance(page, 11);
-  if (!out) return;
   await page.evaluate(([x, z, yaw, pitch]) => {
     const { app, player } = window.__app;
     const f = app.elevator.current;
     player.setWorld(f.world, player.pos.clone().set(x, 0, z).applyMatrix4(f.landing.anchor), yaw);
     player.pitch = pitch;
   }, out);
+  if (moment !== undefined) await seek(page, moment - 1.2);
   await advance(page, 1.2);
   await page.waitForTimeout(6000); // let the caption clear
 }
@@ -52,7 +54,9 @@ const shots = {
   async hero() {
     const p = await open(HERO, ['L', '2', '9']);
     await press(p, '7');
-    await advance(p, Number(process.env.AT || 12.4)); // the whale crosses the doorway now and then
+    await advance(p, 11);
+    await seek(p, AT ?? 21); // something very large looks in
+    await advance(p, 0.6);
     await card(p);
     await save(p, 'hero');
   },
@@ -63,13 +67,15 @@ const shots = {
     await p.click('#btn-floors');
     await save(p, 'feature-floor-list');
   },
-  async 'feature-old-growth'() { const p = await open(WIDE, ['L', '2', '7']); await visit(p, '2', [0.4, -3.2, 0.5, 0.1]); await save(p, 'feature-old-growth'); },
-  async 'feature-low-orbit'() { const p = await open(WIDE, ['L', '2', '7']); await visit(p, '12', [0, -2.6, 0, 0.02]); await save(p, 'feature-low-orbit'); },
-  async 'feature-library'() { const p = await open(WIDE, ['L', '2', '7']); await visit(p, '21', [0, -2.6, 0, 0.05]); await save(p, 'feature-library'); },
+  async 'feature-old-growth'() { const p = await open(WIDE, ['L', '2', '7']); await visit(p, '2', [0, -20, 0, 0.08], AT ?? 30); await save(p, 'feature-old-growth'); },
+  async 'feature-lobby'() { const p = await open(WIDE, ['L', '2', '7']); await visit(p, 'L', [6.9, -19.6, 0.3, 0.5], AT ?? 24); await save(p, 'feature-lobby'); },
+  async 'feature-mirror-flats'() { const p = await open(WIDE, ['L', '2', '7']); await visit(p, '9', [0, -2.5, 0, 0.06], AT ?? 38); await save(p, 'feature-mirror-flats'); },
+  async 'feature-low-orbit'() { const p = await open(WIDE, ['L', '2', '7']); await visit(p, '12', [0, -2.6, 0, 0.02], AT ?? 24); await save(p, 'feature-low-orbit'); },
+  async 'feature-library'() { const p = await open(WIDE, ['L', '2', '7']); await visit(p, '21', [0, -2.6, 0, 0.1], AT ?? 24.5); await save(p, 'feature-library'); },
   async 'feature-floor-13'() {
     const p = await open(WIDE, ['L', '2', '7', '12']);
     await press(p, '13');
-    await advance(p, Number(process.env.AT || 36));
+    await advance(p, AT ?? 36);
     await save(p, 'feature-floor-13');
   },
   async 'phone-start'() {

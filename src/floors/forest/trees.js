@@ -39,7 +39,7 @@ export function trunkGeometry({ R = 2, H = 70, seed = 1, radial = 64, rings = 48
     const t = i / rings;
     const y = -below + (H + below) * Math.pow(t, 2.15);
     const yp = Math.max(0, y), yn = Math.min(1, yp / H);
-    const r0 = R * (1 - 0.62 * Math.pow(yn, 1.05));
+    const r0 = R * (1 - 0.62 * Math.pow(yn, 1.05)), tip = 1 - 0.96 * smooth(0.62, 0.99, yn); // runs out to a tip, up in the crown
     const fl = flare * R * Math.exp(-yp / (R * 0.55));
     const run = Math.exp(-yp / (R * 1.9)); // the buttresses die out slowly as ribs
     const below01 = y < 0 ? -y / below : 0;
@@ -53,7 +53,7 @@ export function trunkGeometry({ R = 2, H = 70, seed = 1, radial = 64, rings = 48
       if (!lod || yp < 12) { const fn = sx.noise3(ct * ridgeF, st * ridgeF, y * 0.05); let val = 1 - Math.min(1, Math.abs(fn) * 2.6); val = val * val * (3 - 2 * val); fd = (0.25 - val) * depth * 1.7 * (1 + 0.8 * run); }
       let burl = 0;
       if (!lod && yp < R * 4) { const bn = sx.noise3(c * 1.7 + 11, s * 1.7, y * 0.2); if (bn > 0.25) burl = (bn - 0.25) * (bn - 0.25) * R * 0.7 * Math.exp(-yp / (R * 1.3)); }
-      const r = r0 + fl * (0.12 + 0.95 * L) + (L - 0.45) * R * 0.20 * run + low * (0.08 * R + depth) + fd + burl + below01 * R * 0.3;
+      const r = (r0 + fl * (0.12 + 0.95 * L) + (L - 0.45) * R * 0.20 * run + low * (0.08 * R + depth) + fd + burl + below01 * R * 0.3) * tip;
       const k = vi * 3;
       pos[k] = cxo + c * r; pos[k + 1] = y; pos[k + 2] = czo + s * r;
       uv[vi * 2] = (j / radial) * uRep;
@@ -126,6 +126,8 @@ export function crownFor(tree, list, { thin = 1 } = {}) {
     const f = Math.pow((i + rnd() * 0.9) / nb, 0.9), life = Math.sin(Math.PI * Math.min(1, 0.22 + f * 0.72));
     limb(H * (tree.crown + (0.985 - tree.crown) * f), i * 2.39996 + rnd() * 0.8, (4.2 + R * 1.7) * (0.35 + 0.75 * life) * (0.65 + rnd() * 0.6), -0.22 + 0.55 * f + (rnd() - 0.5) * 0.4, 0.55 + 0.4 * f + rnd() * 0.25);
   }
+  // the leader, clothed right up to its tip
+  for (let i = 0; i < 9; i++) { const f = i / 8; limb(H * (0.86 + 0.135 * f), i * 2.39996 + rnd(), (3.6 - 2.2 * f) * (0.8 + rnd() * 0.4), 0.15 + 0.85 * f, 0.9 + rnd() * 0.25); }
   // sprouts and stray low limbs soften the long bare stretch below the crown
   const ns = Math.floor((3 + rnd() * 5) * (tree.sprouts ?? 1) * thin);
   for (let i = 0; i < ns; i++) limb(7 + rnd() * (H * tree.crown - 7), rnd() * TAU, 1.3 + rnd() * rnd() * 3.6, -0.35 + rnd() * 0.5, 0.85 + rnd() * 0.3);

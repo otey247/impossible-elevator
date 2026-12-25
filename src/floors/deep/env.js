@@ -14,6 +14,10 @@ export const SUN_AIR = (() => {
 
 export const U = {
   uTime: { value: 0 },
+  uDoorLit: { value: 0 }, // how far the car stands open here
+  uTorch: { value: new THREE.Vector4(0, 0, 0, 0) }, uTorchDir: { value: new THREE.Vector3(0, 0, -1) }, // the visitor's lamp: place, strength
+  uPress: { value: new THREE.Vector4(0, 0, 0, 0) },
+  uGloom: { value: 0 }, // 0 a clear day .. 1 something has come between us and the light
   uLight: { value: null }, // R caustic net, G broad shafts, B soft noise
   uSunDir: { value: SUN_DIR },
   uSurfaceY: { value: SURFACE_Y },
@@ -24,7 +28,7 @@ export const U = {
 };
 
 export const WATER_GLSL = /* glsl */`
-uniform float uTime, uSurfaceY;
+uniform float uTime, uSurfaceY, uGloom;
 uniform sampler2D uLight;
 uniform vec3 uSunDir, uAbsorb, uWaterUp, uWaterMid, uWaterDeep;
 
@@ -35,7 +39,7 @@ vec3 deepWater(vec3 dir) {
   float s = max(dot(dir, uSunDir), 0.0);
   c += vec3(0.03, 0.3, 0.36) * (0.16 * s * s * s + 0.7 * pow(s, 14.0));
   // the eye itself may sink into the dark
-  return c * (0.55 + 0.6 * clamp(cameraPosition.y / uSurfaceY, -0.8, 1.0));
+  return c * (0.55 + 0.6 * clamp(cameraPosition.y / uSurfaceY, -0.8, 1.0)) * (1.0 - 0.5 * uGloom);
 }
 // daylight left at a depth: dims and turns blue below the shelf
 vec3 deepDaylight(float y) { return exp(min(y - 6.0, 0.0) * vec3(0.085, 0.042, 0.03)) ; }
@@ -55,6 +59,12 @@ vec3 deepFog(vec3 col, vec3 wp, float scale) {
   vec3 tr = exp(-d * d / (d + 3.0) * scale * uAbsorb); // the first metres are glass clear: colours keep their warmth in reach
   return col * tr + deepWater(v / max(d, 1e-4)) * (1.0 - tr);
 }
+// lamps: the open doorway, a tall warm window at the origin that faces the reef, and what the visitor carries. Direction and strength
+uniform float uDoorLit; uniform vec4 uTorch; uniform vec3 uTorchDir;
+const vec3 DOOR_WARM = vec3(1.0, 0.70, 0.42), TORCH_WHITE = vec3(1.0, 0.95, 0.86);
+vec4 doorLight(vec3 P) { vec3 q = vec3(clamp(P.x, -0.40, 0.40), clamp(P.y, 0.25, 2.0), -0.02) - P; float d2 = dot(q, q), d = sqrt(d2); q /= d; return vec4(q, uDoorLit * smoothstep(0.0, 0.35, q.z) * 30.0 / (d2 + 3.0)); }
+vec4 torchLight(vec3 P) { vec3 q = uTorch.xyz - P; float d2 = dot(q, q), d = sqrt(d2); q /= d; return vec4(q, uTorch.w * smoothstep(0.55, 0.95, dot(-q, uTorchDir)) * 19.0 / (d2 + 3.0)); }
+vec3 throughWater(vec3 P, vec3 from) { return exp(-(distance(P, from)) * uAbsorb * 0.8); }
 // where the ray of sunlight through p entered the water
 vec2 deepEntry(vec3 p) { return p.xz + uSunDir.xz / uSunDir.y * (uSurfaceY - p.y); }
 vec3 deepCaustics(vec3 wp) {
@@ -94,6 +104,15 @@ vec3 deepTangent(vec3 P, vec3 N, vec2 uv, vec2 t) {
 }
 `;
 
+/** Whatever grows where the visitor of visit.js lies down is pressed flat for as long as it is there: 1 standing .. 0 flat. */
+export const PRESS_GLSL = /* glsl */`
+uniform vec4 uPress; // where its snout and tail are, the line of its near flank, which way it faces (0: not here)
+float standing(vec3 p) {
+  float s = uPress.w; if (s == 0.0) return 1.0;
+  float along = s * (uPress.x - p.x), past = s * (uPress.y - p.x), across = s * (uPress.z - p.z);
+  return 1.0 - 0.97 * smoothstep(-0.8, 1.6, along) * (1.0 - smoothstep(-6.0, 14.0, past)) * smoothstep(-1.3, -0.5, across) * (1.0 - smoothstep(8.0, 11.0, across));
+}`;
+
 let _key = 0;
 const keyOf = new Map();
 function cacheKey(s) { if (!keyOf.has(s)) keyOf.set(s, 'deep' + (_key++)); return keyOf.get(s); }
@@ -108,11 +127,11 @@ function cacheKey(s) { if (!keyOf.has(s)) keyOf.set(s, 'deep' + (_key++)); retur
  */
 export function patchUnderwater(mat, opts = {}) {
   const {
-    caustics = true, fog = true, fogScale = 1, causticScale = 1, envIntensity = 1,
+    caustics = true, fog = true, fogScale = 1, causticScale = 1, envIntensity = 1, lamplight = 1,
     vertexPars = '', normalBegin = '', vertexBegin = '', vertexEnd = '',
     fragPars = '', fragColor = '', fragNormal = '', fragEmissive = '', fragRough = '', uniforms = {},
   } = opts;
-  const sig = JSON.stringify([caustics, fog, fogScale, causticScale, envIntensity, vertexPars, normalBegin, vertexBegin, vertexEnd, fragPars, fragColor, fragNormal, fragEmissive, fragRough, mat.type]);
+  const sig = JSON.stringify([caustics, fog, fogScale, causticScale, envIntensity, lamplight, vertexPars, normalBegin, vertexBegin, vertexEnd, fragPars, fragColor, fragNormal, fragEmissive, fragRough, mat.type]);
   mat.onBeforeCompile = (shader) => {
     Object.assign(shader.uniforms, U, uniforms);
     shader.vertexShader = shader.vertexShader
@@ -132,10 +151,13 @@ export function patchUnderwater(mat, opts = {}) {
         vec3 dwN = inverseTransformDirection( geometryNormal, viewMatrix );
         vec3 dwV = inverseTransformDirection( geometryViewDir, viewMatrix );
         vec3 dwR = reflect( -dwV, dwN );
-        vec3 dwK = deepDaylight( vDeepWP.y ) * ${envIntensity.toFixed(3)};
+        vec3 dwK = deepDaylight( vDeepWP.y ) * ${envIntensity.toFixed(3)} * ( 1.0 - 0.6 * uGloom );
         dwK *= deepAO * mix( vec3( 1.5, 1.06, 0.86 ), vec3( 1.0 ), smoothstep( 2.0, 16.0, length( vDeepWP - cameraPosition ) ) ); // the eye adapts: colours in reach look almost true
         iblIrradiance += PI * deepEnvDiffuse( dwN ) * dwK;
-        radiance += mix( deepEnv( dwR ), deepEnvDiffuse( dwR ), sqrt( material.roughness ) ) * dwK;
+        radiance += mix( deepEnv( dwR ), deepEnvDiffuse( dwR ), sqrt( material.roughness ) ) * dwK;${lamplight ? `
+        vec4 dwA = doorLight( vDeepWP ), dwB = torchLight( vDeepWP );
+        iblIrradiance += ( DOOR_WARM * dwA.w * 0.27 * smoothstep( 0.4, 1.8, -vDeepWP.z ) * max( dot( dwN, dwA.xyz ) + 0.1, 0.0 ) * throughWater( vDeepWP, vec3( 0.0, 1.2, 0.0 ) )
+          + TORCH_WHITE * dwB.w * max( dot( dwN, dwB.xyz ) + 0.1, 0.0 ) * throughWater( vDeepWP, uTorch.xyz ) ) * ( 0.35 + 0.65 * deepAO );` : ''}
       }
 #endif`);
     if (caustics) {

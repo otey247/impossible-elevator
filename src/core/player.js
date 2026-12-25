@@ -320,10 +320,11 @@ export class Player {
       this.onGround = this.pos.y <= g + 0.05;
     } else {
       const lowg = mode === 'lowg';
-      const speed = (run ? 4.4 : 2.3) * (lowg ? 0.85 : 1);
+      const afloat = w.lift > 0.15; // held up in the air: slower, and no hurry to stop
+      const speed = (run ? 4.4 : 2.3) * (lowg ? 0.85 : afloat ? 0.6 : 1);
       const wx = (cos * fx + sin * fz) * speed;
       const wz = (-sin * fx + cos * fz) * speed;
-      const accel = this.onGround ? 10 : (lowg ? 1.4 : 2.5);
+      const accel = afloat ? 1.2 : this.onGround ? 10 : (lowg ? 1.4 : 2.5);
       const kk = 1 - Math.exp(-dt * accel);
       this.vel.x += (wx - this.vel.x) * kk;
       this.vel.z += (wz - this.vel.z) * kk;
@@ -362,7 +363,7 @@ export class Player {
 
     // head bob + footsteps
     const hs = Math.hypot(this.vel.x, this.vel.z);
-    if (this.onGround && mode !== 'swim' && hs > 0.3) {
+    if (this.onGround && mode !== 'swim' && hs > 0.3 && w.lift < 0.15) {
       this.bob += dt * hs * 3.2;
       this.stepTimer += dt * hs;
       if (this.stepTimer > 0.72) { this.stepTimer = 0; if (this.onStep) this.onStep(this.world, run); }

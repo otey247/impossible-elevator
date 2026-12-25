@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { mulberry32 } from '../../core/noise.js';
-import { patchUnderwater } from './env.js';
+import { patchUnderwater, PRESS_GLSL } from './env.js';
 import { groundHeight, terrainHeight, reefness, keepClear, channelX } from './layout.js';
 
 const TAU = Math.PI * 2;
@@ -92,10 +92,13 @@ export function buildSeabed(world, { tex, quality }) {
           vec3 rc, rb; float ro;
           reefTile(p + vec3(0.0, wide * 0.7, 0.0), n, rc, rb, ro);
           // the carpet drifts from ochre to mauve to olive across the shelf, with sand caught in its hollows
-          rc = max(mix(vec3(dot(rc, vec3(0.3, 0.6, 0.1))), rc, 1.35), 0.0) * mix(vec3(1.5, 1.12, 0.92), vec3(1.15, 1.12, 1.4), smoothstep(0.35, 0.68, wide)) * (0.75 + 0.6 * fine);
+          rc = max(mix(vec3(dot(rc, vec3(0.3, 0.6, 0.1))), rc, 0.95), 0.0) * mix(vec3(1.5, 1.12, 0.92), vec3(1.15, 1.12, 1.4), smoothstep(0.35, 0.68, wide)) * (0.75 + 0.6 * fine);
           // polyps, up close
           vec3 dt = texture2D(uDetail, vec2(p.x + p.y * 0.7, -p.z + p.y * 0.7) * 2.1).rgb;
           rc *= mix(1.0, (0.45 + 1.25 * dt.r) * (0.8 + 0.4 * dt.b), 1.0 - smoothstep(5.0, 14.0, far));
+          // turf over most of it, and silt on every ledge
+          rc = mix(rc, vec3(0.125, 0.115, 0.055) * (0.45 + 1.1 * dt.r), 0.75 * smoothstep(0.42, 0.66, texture2D(uLight, p.xz * 0.19 + p.y * 0.13).b));
+          rc = mix(rc, vec3(0.38, 0.33, 0.225) * (0.7 + 0.5 * dt.b), 0.62 * smoothstep(0.55, 0.95, n.y + rb.y * 0.5) * smoothstep(0.75, 0.30, dt.r));
           float k = smoothstep(0.45, 0.56, vReef.x + (ro - 0.55) * 0.55 + (fine - 0.5) * 0.4);
           k *= 1.0 - 0.8 * smoothstep(0.62, 0.72, fine) * smoothstep(0.8, 0.95, n.y) * step(vReef.x, 0.995);
           sand = mix(sand, rc, k); bend = mix(bend, rb * 0.9, k); open = mix(open * (1.0 - 0.35 * vReef.x), ro, k);
@@ -148,7 +151,7 @@ const GRASS_BEGIN = /* glsl */`
     float gust = 0.55 + 0.45 * sin(uTime * 0.9 - dot(ip.xz, uCurrent.xz) * 0.7 - position.y * 0.9);
     vec3 push = uCurrent * (0.16 + 0.42 * gust) + vec3(-uCurrent.z, 0.0, uCurrent.x) * sin(uTime * 1.7 + ip.x * 4.0 + ip.z * 3.0 - position.y * 2.0) * 0.07;
     push.y = -0.5 * dot(push.xz, push.xz);
-    transformed += inverse(im3) * (push * hh * tall);
+    transformed += inverse(im3) * (push * hh * tall); transformed.y *= standing(ip);
     vBlade = vec2(position.y, fract(ip.x * 7.3 + ip.z * 3.1));
   }
 `;
@@ -172,7 +175,7 @@ export function buildSeagrass(world, patches, { quality }) {
     mats.push(new THREE.Matrix4().compose(new THREE.Vector3(x, groundHeight(x, z) - 0.02, z), q.setFromEuler(e.set((rnd() - 0.5) * 0.35, rnd() * TAU, (rnd() - 0.5) * 0.35)), new THREE.Vector3(0.8 + rnd() * 0.9, h, h)));
   }
   const mat = patchUnderwater(new THREE.MeshStandardMaterial({ roughness: 0.55, metalness: 0, side: THREE.DoubleSide }), {
-    vertexPars: 'uniform vec3 uCurrent; varying vec2 vBlade;', vertexBegin: GRASS_BEGIN, uniforms: { uCurrent: { value: CURRENT } },
+    vertexPars: `${PRESS_GLSL} uniform vec3 uCurrent; varying vec2 vBlade;`, vertexBegin: GRASS_BEGIN, uniforms: { uCurrent: { value: CURRENT } },
     fragPars: 'varying vec2 vBlade;',
     fragColor: /* glsl */`{
       float t = vBlade.x;

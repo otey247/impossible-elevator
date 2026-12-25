@@ -73,6 +73,35 @@ through teleports seamlessly. Place it 15–40 m from the gate, on flat ground (
 anchor, flat within 2 m), somewhere visible and intriguing. Make its approach part of your
 composition. Keep 2 m clear around it.
 
+### The impossible moment
+Every floor has one thing that cannot happen, and it starts only after the visitor has had time to believe in
+the place. Declare it with `src/core/moment.js`:
+```js
+world.moment = new Moment(world, { after: 8, length: 30, again: 60, play: (t, dt, { calm }) => { /* pose everything for second t */ } });
+```
+* `play` sets the state for second `t`; the moment can be entered at any second, and `t = 0` and `t = length` must
+  match the resting state of the floor, so nothing jumps.
+* It has to read through the car's doorway as well as from outside: many visitors watch from inside the elevator.
+* `calm` is true when the visitor asked for reduced motion: move slower, without shake, flashes or sweeping turns.
+* Preview it with `MOMENT=2,8,15 node scripts/look.mjs shots/look 7`.
+
+### Bending the world
+
+`src/core/bend.js` curls a whole floor up while it is drawn: ground, buildings, trees and doorways together.
+
+```js
+world.bend = new Bend({ across: [1, 0], keep: 4, top: 92 }); // or from: [x, z], flat: 6 to fold at a fixed place
+world.bend.ahead = world.bend.behind = 1 / 54;               // in the moment's play(): rolled round a 54 m circle; 0 is flat
+```
+
+* Only the picture bends. Collisions, light, shadows and sounds stay in the flat world, and volumetric light follows.
+* The ground stays level around the visitor, or around the doorway the floor is seen through, so going in and out stays
+  continuous. With `from`, everything within `flat` metres of a fixed spot stays level instead.
+* Skies and stars must stay put: give their material `defines: { NO_BEND: '' }` (`skyDome` and `starField` have it).
+* A card that turns to the eye should use `eyeFrom(foot)` in its vertex shader instead of `cameraPosition`.
+* While a floor is bent nothing on it is skipped for being out of view, so keep an eye on the triangles.
+* `world.lift` holds the visitor in the air, in metres. Move it slowly, and leave it at 0 with reduced motion.
+
 ### Rendering rules (important, the portal renderer depends on them)
 1. **Never set `scene.background`** (it would wipe the screen outside the portal stencil). Use
    `skyDome()` from `common.js` or your own big BackSide sphere (radius ≤ 4000, camera far is
@@ -148,6 +177,7 @@ A headless Chromium (software GL, slow but faithful) harness exists:
 ```
 node scripts/shot.mjs "<query>" shots/<file>.png <waitMs>
 ```
+`scripts/look.mjs` takes fixed viewpoints of a floor and is usually the better tool (see [Graphics and light](graphics.md)).
 Query parameters:
 * `floor=<id>`: player in the cab, cab at your floor, doors open (the hero view). Add `&yaw=0&pitch=0`.
 * `at=<id>`: player standing on your floor 2.5 m in front of the gate, facing -z.

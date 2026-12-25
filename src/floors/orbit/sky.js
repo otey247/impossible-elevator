@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import { clipShader } from '../common.js';
 import { PASS_GLSL, R, ALT } from './earth.js';
+import { PAINT_GLSL } from './car.js';
 
 /* What shines beyond the Earth: stars, the Moon, the glare of the Sun, the aurora. All of it is drawn as if infinitely far away. */
 
 export const GALAXY = { centre: new THREE.Vector3(-0.90, 0.36, 0.25).normalize(), pole: new THREE.Vector3(0.30, 0.10, 0.95).normalize() };
 
 /** Stars by magnitude: each step fainter there are three times as many, crowding toward the galactic plane. */
-export function buildStars(up, count) {
+export function buildStars(over, paint, count) {
   let s = 7;
   const rnd = () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
   const pos = new Float32Array(count * 3), light = new Float32Array(count * 4), v = new THREE.Vector3(), c = new THREE.Color();
@@ -27,20 +28,23 @@ export function buildStars(up, count) {
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('aLight', new THREE.BufferAttribute(light, 4));
   const mat = clipShader({
-    uniforms: { uUp: { value: up }, uPR: { value: Math.min(devicePixelRatio, 2) }, uI: { value: 1 } },
+    uniforms: { uUp: over.up, uEye: over.eye, uHere: paint.uHere, uHome: paint.uHome, uPart: paint.uPart, uPR: { value: Math.min(devicePixelRatio, 2) }, uI: { value: 1 }, uShimmer: { value: new THREE.Vector2(0, 0.22) } },
     vertexShader: /* glsl */`
-      attribute vec4 aLight; uniform vec3 uUp; uniform float uPR, uI; varying vec3 vCol;
+      attribute vec4 aLight; uniform float uPR, uI; uniform vec2 uShimmer; varying vec3 vCol;
       ${PASS_GLSL}
+      ${PAINT_GLSL}
       void main() {
-        vec4 mvPosition = vec4(mat3(viewMatrix) * position, 1.0);
+        vec3 dir = painted(normalize(position)); bool away = dir.z > 1.5;
+        vec4 mvPosition = vec4(mat3(viewMatrix) * dir * 2500.0, 1.0);
         // @clip
         gl_Position = projectionMatrix * mvPosition;
         // bright stars grow a little instead of only getting brighter, as they do on film
         float flux = pow(aLight.a * 90.0, 0.95), size = clamp(1.6 + flux * 0.5, 1.8, 4.4);
-        float alt = passHeight(normalize(position));
+        flux *= 1.0 + uShimmer.y * sin(uShimmer.x * (2.0 + fract(position.x * 0.37) * 3.0) + position.y); // the visor is never quite still
+        float alt = passHeight(dir);
         vCol = aLight.rgb * flux * 1.1 / (size * size * 0.32) * uI * smoothstep(8.0, 70.0, alt);
         gl_PointSize = size * uPR;
-        if (alt < 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+        if (alt < 0.0 || away) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
       }`,
     fragmentShader: /* glsl */`
       varying vec3 vCol;
@@ -119,7 +123,7 @@ export function buildMoon(map, dir, sun) {
  * Aurora standing beyond the northern horizon during a strong storm: only the tops of the curtains
  * clear the edge of the Earth. Built in kilometres round the Earth, seen from the station's height.
  */
-export function buildAurora(space, light) {
+export function buildAurora(space, over, light) {
   const { up, fwd, right } = space, DEG = Math.PI / 180, N = 360;
   const curtains = [
     { from: -112, to: -36, out: 25.2, fold: 0.9, base: 105, top: 420, seed: 0, gain: 1 },
@@ -146,7 +150,7 @@ export function buildAurora(space, light) {
   g.setAttribute('aGain', new THREE.Float32BufferAttribute(gain, 1));
   g.setIndex(index);
   const mat = clipShader({
-    uniforms: { uTime: { value: 0 }, uUp: { value: up } },
+    uniforms: { uTime: { value: 0 }, uUp: over.up, uEye: over.eye, uGain: { value: 1 } },
     vertexShader: /* glsl */`
       attribute float aGain; varying vec2 vUv; varying float vGain; varying vec3 vDir;
       void main() {
@@ -156,7 +160,7 @@ export function buildAurora(space, light) {
         gl_Position = projectionMatrix * mvPosition;
       }`,
     fragmentShader: /* glsl */`
-      uniform float uTime; uniform vec3 uUp; varying vec2 vUv; varying float vGain; varying vec3 vDir;
+      uniform float uTime, uGain; varying vec2 vUv; varying float vGain; varying vec3 vDir;
       ${PASS_GLSL}
       float h1(float x) { return fract(sin(x * 127.1) * 43758.5453); }
       float vn(float x) { float i = floor(x), f = fract(x); f = f * f * (3.0 - 2.0 * f); return mix(h1(i), h1(i + 1.0), f); }
@@ -168,11 +172,11 @@ export function buildAurora(space, light) {
         float tall = 0.45 + 0.55 * vn(x * 2.2 + 3.0);
         float v = smoothstep(0.0, 0.04, y) * exp(-y / tall * 3.4) * smoothstep(1.0, 0.6, y);
         vec3 col = mix(vec3(0.10, 0.85, 0.36), vec3(0.62, 0.10, 0.30), smoothstep(0.12, 0.62, y / tall));
-        gl_FragColor = vec4(col * vGain * rays * wave * v * 0.42 * smoothstep(0.0, 45.0, passHeight(normalize(vDir))), 1.0);
+        gl_FragColor = vec4(col * uGain * vGain * rays * wave * v * 0.42 * smoothstep(0.0, 45.0, passHeight(normalize(vDir))), 1.0);
       }`,
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: true, side: THREE.DoubleSide, fog: false,
   });
   const mesh = new THREE.Mesh(g, mat);
   mesh.frustumCulled = false; mesh.renderOrder = -990; mesh.name = 'aurora';
-  return { mesh, update: (t) => { mat.uniforms.uTime.value = t; } };
+  return { mesh, uniforms: mat.uniforms, update: (t) => { mat.uniforms.uTime.value = t; } };
 }

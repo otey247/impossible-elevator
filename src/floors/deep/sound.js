@@ -59,12 +59,12 @@ export function deepSoundscape(world, { whale, vent, reefSpots, ruinSpots, state
     // whale song: long sweeping moans with formant colour, positional, following the whale
     const whaleSrc = audio.spatial(world, whale.position, { refDistance: 30, rolloff: 0.35, maxDistance: 600, gain: 1 });
     state.whaleSrc = whaleSrc;
-    const moan = (t, f0, f1, f2, dur, gain) => {
+    const moan = (t, f0, f1, f2, dur, gain, dest = whaleSrc.node) => {
       const out = ctx.createGain(); out.gain.value = 0;
       const form = ctx.createBiquadFilter(); form.type = 'bandpass'; form.Q.value = 2.2;
       form.frequency.setValueAtTime(f0 * 3, t); form.frequency.linearRampToValueAtTime(f1 * 4, t + dur * 0.5); form.frequency.linearRampToValueAtTime(f2 * 2.5, t + dur);
       const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1400;
-      out.connect(lp).connect(whaleSrc.node);
+      out.connect(lp).connect(dest);
       form.connect(out);
       const body = ctx.createGain(); body.gain.value = 0.55; body.connect(out);
       for (const [mult, type, amp] of [[1, 'sawtooth', 0.5], [1.004, 'triangle', 0.6], [2.01, 'sine', 0.25]]) {
@@ -98,6 +98,28 @@ export function deepSoundscape(world, { whale, vent, reefSpots, ruinSpots, state
     };
     state.whaleSong = song;
     audio.every(bus, 16, 28, (t) => song(t));
+
+    // the visit (visit.js): a voice too low to be one, water shoved aside, a heart, a wet lid
+    const near = audio.spatial(world, whale.position, { refDistance: 9, rolloff: 0.6, maxDistance: 300, gain: 1 });
+    const thump = (t, gain) => { audio.chirp(near.node, { time: t, f0: 74, f1: 31, dur: 0.34, gain }); audio.burst(near.node, { time: t, dur: 0.22, freq: 150, Q: 0.7, type: 'lowpass', gain: gain * 0.8, attack: 0.012, noise: 'brown' }); };
+    const cue = (sound) => (at) => { if (audio.muted) return; near.setPosition(at); sound(audio.now + 0.02); };
+    state.cues = {
+      groan: cue((t) => {
+        moan(t, 39, 47, 27, 5.6, 0.42, near.node); moan(t + 0.35, 58.8, 69, 41, 4.8, 0.16, near.node); // a fifth apart, sour by the end
+        audio.burst(near.node, { time: t, dur: 5, freq: 60, Q: 0.8, type: 'lowpass', gain: 0.4, attack: 1.3, noise: 'brown', sweepTo: 38 });
+        for (let i = 0; i < 14; i++) audio.burst(near.node, { time: t + 0.6 + i * 0.22 + Math.random() * 0.1, dur: 0.09, freq: 170 + Math.random() * 90, Q: 5, gain: 0.05 + Math.random() * 0.05, noise: 'brown' });
+      }),
+      rush: cue((t) => {
+        audio.burst(near.node, { time: t, dur: 6.5, freq: 190, Q: 0.6, type: 'lowpass', gain: 0.5, attack: 2.4, noise: 'brown', sweepTo: 420 });
+        audio.burst(near.node, { time: t + 0.6, dur: 5.5, freq: 520, Q: 0.7, gain: 0.07, attack: 2.2, noise: 'pink', sweepTo: 1100 });
+      }),
+      pulse: cue((t) => { thump(t, 0.5); thump(t + 0.36, 0.34); }),
+      lid: cue((t) => {
+        audio.burst(near.node, { time: t, dur: 0.5, freq: 340, Q: 1.4, gain: 0.16, attack: 0.12, noise: 'pink', sweepTo: 900 });
+        audio.burst(near.node, { time: t + 0.42, dur: 0.16, freq: 780, Q: 2, gain: 0.12, noise: 'pink', sweepTo: 260 });
+        for (let i = 0; i < 7; i++) { const f = 260 + Math.random() * 420; audio.chirp(near.node, { time: t + 0.4 + Math.random() * 0.4, f0: f, f1: f * 1.7, dur: 0.05, gain: 0.03 }); }
+      }),
+    };
 
     // reef: crackling snapping-shrimp/fish clicks in clusters, positional
     for (const p of reefSpots) {

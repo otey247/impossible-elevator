@@ -7,6 +7,7 @@ import * as THREE from 'three';
  *  - servo whirs from the solar array joints and the robotic arm (driven by the animation)
  *  - rare garbled radio chatter framed by Quindar tones, and suit telemetry beeps
  *  - a vast, slow pad
+ *  - when the sky opens (cued by stage.js): the elevator's own chime, doors and music, octaves lower and many times slower
  */
 export function setupOrbitAudio(audio, bus, world) {
   const ctx = audio.ctx;
@@ -167,4 +168,66 @@ export function setupOrbitAudio(audio, bus, world) {
     const f = [587.33, 659.25, 739.99, 880][Math.floor(Math.random() * 4)];
     audio.bell(pad, { time, freq: f, dur: 7, gain: 0.012, attack: 1.6, partials: [[1, 1], [2, 0.3], [3.01, 0.12]] });
   });
+
+  /* ---------- the car behind the sky ---------- */
+  let hall = null; // everything it says goes through a room the size of a planet, which exists only while it is heard
+  const enter = () => {
+    if (hall) return;
+    const dry = ctx.createGain(), far = ctx.createBiquadFilter(), room = ctx.createConvolver(), wet = ctx.createGain(), out = audio.bed(world, 1);
+    far.type = 'lowpass'; far.frequency.value = 1500; room.buffer = audio.impulse(6.5, 2.4, 1100); wet.gain.value = 0.9;
+    dry.connect(far).connect(out); far.connect(room).connect(wet).connect(out);
+    hall = { in: dry, out };
+  };
+  const hold = (param, to, tc) => param.setTargetAtTime(to, now(), tc);
+  const slide = (time, f0, f1, dur, gain, attack = 0.4) => {
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.setValueAtTime(f0, time); o.frequency.exponentialRampToValueAtTime(f1, time + dur);
+    g.gain.setValueAtTime(0, time); g.gain.linearRampToValueAtTime(gain, time + attack); g.gain.exponentialRampToValueAtTime(0.0001, time + dur);
+    o.connect(g).connect(hall.in); o.start(time); o.stop(time + dur + 0.1);
+  };
+  const roar = (time, dur, { noise = 'brown', type = 'lowpass', freq, to = freq, Q = 0.7, gain, attack }) => {
+    const src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    src.buffer = audio.noise(noise, 6); src.loop = true; f.type = type; f.Q.value = Q;
+    f.frequency.setValueAtTime(freq, time); f.frequency.exponentialRampToValueAtTime(to, time + dur);
+    g.gain.setValueAtTime(0, time); g.gain.linearRampToValueAtTime(gain, time + attack); g.gain.setTargetAtTime(0, time + dur * 0.7, dur * 0.09);
+    src.connect(f).connect(g).connect(hall.in); src.start(time, Math.random() * 4); src.stop(time + dur + 0.2);
+  };
+  const BELL = [[1, 1], [3.98, 0.42], [9.1, 0.16]]; // the partials of the bell in the visitor's car, the high ones louder so that small speakers have something to say
+  /** A chord of the elevator's music, one that lasts as long as a breath. */
+  const chord = (time, root, tones, dur) => tones.forEach((n, i) => {
+    const f = 440 * 2 ** ((root + n - 69) / 12);
+    for (const [k, a, d] of [[1, 0.030, -4], [1, 0.030, 5], [2, 0.010, 2], [7, 0.0012, 0]]) {
+      const o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'sine'; o.frequency.value = f * k; o.detune.value = d;
+      g.gain.setValueAtTime(0, time); g.gain.linearRampToValueAtTime(a, time + 1.2 + i * 0.15); g.gain.setTargetAtTime(0, time + dur * 0.55, dur * 0.22);
+      o.connect(g).connect(hall.in); o.start(time); o.stop(time + dur * 1.8);
+    }
+  });
+  const cues = {
+    hush() { hold(radio.gain, 0, 0.5); hold(pad.gain, 0.15, 2); hold(breathOut.gain, 0.5, 2); },
+    chime() { const t = now(); audio.bell(hall.in, { time: t, freq: 41.2, dur: 11, gain: 0.42, partials: BELL, attack: 0.05 }); audio.bell(hall.in, { time: t + 2.6, freq: 32.7, dur: 14, gain: 0.42, partials: BELL, attack: 0.05 }); },
+    part() { // rollers in a track as long as a continent
+      const t = now(); hold(breathOut.gain, 0.06, 0.6);
+      roar(t, 9.5, { freq: 95, gain: 0.7, attack: 1.8 });
+      roar(t + 0.3, 8.5, { noise: 'pink', type: 'bandpass', freq: 250, to: 130, Q: 1.4, gain: 0.09, attack: 2.2 });
+      slide(t, 23, 41, 8.5, 0.20, 2.5);
+      for (let i = 0; i < 6; i++) audio.burst(hall.in, { time: t + 0.9 + i * 1.18, dur: 0.7, freq: 62, Q: 1.2, type: 'lowpass', gain: 0.35, attack: 0.03, noise: 'brown' });
+    },
+    fall() {
+      const t = now(); slide(t, 96, 27, 9, 0.16, 2.5); roar(t, 10, { noise: 'pink', type: 'bandpass', freq: 800, to: 150, Q: 0.6, gain: 0.06, attack: 4 });
+      chord(t + 5.5, 41, [0, 7, 16, 23, 26], 5.2); chord(t + 10.6, 40, [0, 10, 15, 18], 4.6); chord(t + 15.2, 38, [0, 10, 15, 21, 28], 6.5); // the first bars of what plays in the elevator
+      hold(breathOut.gain, 0.4, 3);
+    },
+    press() { const t = now(); audio.burst(hall.in, { time: t, dur: 0.5, freq: 210, Q: 1.6, gain: 0.55, attack: 0.012, noise: 'brown' }); slide(t, 112, 52, 0.7, 0.22, 0.012); audio.bell(hall.in, { time: t + 0.12, freq: 164.8, dur: 5, gain: 0.05, partials: BELL, attack: 0.03 }); },
+    shut() { // the seal closes: a pressure more than a sound
+      const t = now(); slide(t, 58, 21, 3.4, 0.62, 0.02); roar(t, 2.8, { freq: 130, to: 60, Q: 0.8, gain: 0.9, attack: 0.015 });
+      audio.burst(hall.in, { time: t + 0.02, dur: 0.5, freq: 420, Q: 0.9, gain: 0.14, noise: 'pink' });
+    },
+    breathe() {
+      const t = now(); breathOut.gain.setTargetAtTime(1, t, 0.3); breath(t + 0.4, false, 1.5); breath(t + 3.2, true, 1.2);
+      hold(radio.gain, 1, 4); hold(pad.gain, 1, 4);
+      const gone = hall; hall = null; setTimeout(() => gone.out.disconnect(), 12000);
+    },
+  };
+  // the moment can be joined at any second, so whichever cue comes first opens the room
+  world.userData = { ...world.userData, cues: Object.fromEntries(Object.entries(cues).map(([k, play]) => [k, () => { if (!audio.muted) { enter(); play(); } }])) };
 }

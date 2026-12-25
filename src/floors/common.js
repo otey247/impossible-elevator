@@ -37,6 +37,7 @@ export function clipShader(params) {
  */
 export function skyDome({ radius = 2500, top = new THREE.Color(0.05, 0.15, 0.4), horizon = new THREE.Color(0.6, 0.7, 0.85), bottom = new THREE.Color(0.2, 0.2, 0.22), sunDir = null, sunColor = new THREE.Color(10, 9, 7), sunSize = 0.9996, haloColor = new THREE.Color(1, 0.8, 0.5), haloPower = 8, haloStrength = 0.6, exponent = 0.6, mirror = false } = {}) {
   const mat = clipShader({
+    defines: { NO_BEND: '' },
     uniforms: {
       uTop: { value: top }, uHorizon: { value: horizon }, uBottom: { value: bottom },
       uSunDir: { value: sunDir || new THREE.Vector3(0, -1, 0) }, uSunColor: { value: sunColor }, uSunSize: { value: sunSize },
@@ -100,6 +101,7 @@ export function starField({ count = 6000, radius = 2200, size = 2.2, seed = 1, m
   g.setAttribute('aMag', new THREE.BufferAttribute(mag, 1));
   g.setAttribute('aTint', new THREE.BufferAttribute(tint, 3));
   const mat = clipShader({
+    defines: { NO_BEND: '' },
     uniforms: { uTime: { value: 0 }, uSize: { value: size }, uTwinkle: { value: twinkle ? 1 : 0 }, uPixelRatio: { value: Math.min(window.devicePixelRatio, 2) } },
     vertexShader: /* glsl */`
       attribute float aMag; attribute vec3 aTint;

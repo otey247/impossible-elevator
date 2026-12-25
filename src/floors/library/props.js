@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clipShader } from '../common.js';
-import { P, HC, AF, SD, ZC, T30, PW, HW, HZM, STAIR, ARCH, Batch, box, shelfRun, quad } from './build.js';
+import { mulberry32 } from '../../core/noise.js';
+import { P, HC, AF, SD, BOARDS, ZC, T30, PW, HW, HZM, STAIR, ARCH, Batch, box, shelfRun, quad } from './build.js';
 
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 const T = (x, y, z) => new THREE.Matrix4().makeTranslation(x, y, z);
@@ -166,6 +167,34 @@ export function buildRope(M, B) {
   }
   const curve = new THREE.CatmullRomCurve3([V3(x, 0.9, za), V3(x, 0.72, (za + zb) / 2), V3(x, 0.9, zb)]);
   B.add(M.velvet, new THREE.TubeGeometry(curve, 24, 0.02, 8, false));
+}
+
+/**
+ * What librarians and readers leave behind: a typed card in a brass holder on the edge of a shelf in every bay, and here and
+ * there a slip of paper between the pages of a book. All of it one draw call.
+ */
+export function buildSlips(runs, layout, stays, lamp) {
+  const c = document.createElement('canvas'); c.width = 512; c.height = 256; const x = c.getContext('2d'), rnd = mulberry32(404);
+  const subjects = ['MAPS OF ISLANDS NOT YET FOUND', 'LETTERS, UNSENT', 'WHALES - see also: CLOUDS', 'ALL THE WRONG NUMBERS', 'WEATHER, 1200-1201', 'DREAMS A-F', 'KEYS & WHAT THEY OPENED', 'APOLOGIES, VOL. 1-90', 'LIFTS, HISTORY OF', 'THIS SHELF INTENTIONALLY FULL', 'DO NOT RE-SHELVE', 'BIOGRAPHIES OF STRANGERS'];
+  subjects.forEach((s, i) => { // twelve cards, 128 x 48
+    const X = i % 4 * 128, Y = Math.floor(i / 4) * 48; x.fillStyle = '#8a6426'; x.fillRect(X, Y, 128, 48); x.fillStyle = '#c69a4c'; x.fillRect(X + 1, Y + 1, 126, 2); x.fillStyle = '#5c3f14'; x.fillRect(X + 6, Y + 6, 116, 36); x.fillStyle = ['#cdbd95', '#c2ae80', '#d3c6a4'][i % 3]; x.fillRect(X + 7, Y + 8, 114, 33);
+    x.fillStyle = '#2b221a'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.font = '600 11px "Courier New", monospace'; const w = s.split(' '), h = Math.ceil(w.length / 2); x.fillText(w.slice(0, h).join(' '), X + 64, Y + 18, 108); x.fillText(w.slice(h).join(' '), X + 64, Y + 31, 108);
+    x.fillStyle = 'rgba(90,55,20,0.16)'; for (let k = 0; k < 7; k++) x.fillRect(X + 7 + rnd() * 100, Y + 8 + rnd() * 28, rnd() * 14, rnd() * 5);
+  });
+  ['#cfc3a3', '#b98d84', '#92a3a6', '#d8cfb6', '#c7b372', '#b9ad90', '#a86a52', '#cbc0a6'].forEach((s, i) => { const X = i * 64; x.fillStyle = s; x.fillRect(X, 144, 64, 112); x.fillStyle = 'rgba(60,40,20,0.35)'; if (i % 2) for (let k = 0; k < 5; k++) x.fillRect(X + 12, 156 + k * 9, 22 + rnd() * 22, 2); });
+  const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 8;
+  const mats = [], cell = [], m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), p = V3(0, 0, 0), s = V3(1, 1, 1);
+  const put = (base, at, turn, w, h, u, v, du, dv) => { mats.push(m.compose(p.copy(at), q.setFromEuler(turn), s.set(w, h, 1)).premultiply(base).clone()); cell.push(u, v, du, dv); };
+  for (const run of runs) for (let k = 0; k < run.nb; k++) { const i = Math.floor(rnd() * 12), r = 3 + Math.floor(rnd() * 2); put(run.m, V3(run.s0 + (k + 0.5) * run.bw + (rnd() - 0.5) * 0.2, BOARDS[r] - 0.016, AF - 0.004), e.set(0, Math.PI, (rnd() - 0.5) * 0.03), 0.082, 0.031, i % 4 / 4, 1 - (Math.floor(i / 4) + 1) * 48 / 256, 0.25, 48 / 256); }
+  const X = V3(0, 0, 0), Y = V3(0, 0, 0), Z = V3(0, 0, 0), I = new THREE.Matrix4();
+  for (let i = 0; i < layout.mats.length; i++) {
+    if (layout.flat[i] || !stays(i) || rnd() > 0.02) continue;
+    const M = layout.mats[i]; M.extractBasis(X, Y, Z); const h = Y.length(), d = Z.length(), long = 0.05 + rnd() * 0.03, out = 0.012 + rnd() * 0.028; // most of it is inside the book
+    const base = I.makeBasis(X.normalize(), Y.normalize(), Z.normalize()).setPosition(p.setFromMatrixPosition(M)); put(base, V3(0, h / 2 + out - long / 2, -d * (0.1 + rnd() * 0.3)), e.set((rnd() - 0.5) * 0.3, Math.PI / 2 + (rnd() - 0.5) * 0.5, (rnd() - 0.5) * 0.25), 0.014 + rnd() * 0.022, long, Math.floor(rnd() * 8) / 8 + 0.004, 0.01, 0.115, 0.42);
+  }
+  const g = new THREE.PlaneGeometry(1, 1), mat = lamp.patch(new THREE.MeshStandardMaterial({ map, roughness: 0.8, side: THREE.DoubleSide }), (sh) => { sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aCell;').replace('#include <uv_vertex>', '#include <uv_vertex>\n\tvMapUv = aCell.xy + uv * aCell.zw;'); }, 'slips');
+  g.setAttribute('aCell', new THREE.InstancedBufferAttribute(new Float32Array(cell), 4));
+  const mesh = new THREE.InstancedMesh(g, mat, mats.length); mats.forEach((a, i) => mesh.setMatrixAt(i, a)); mesh.computeBoundingSphere(); mesh.name = 'slips'; return mesh;
 }
 
 /** Cold light from the doorway to the Polar Night, pooled on the floor (additive). */

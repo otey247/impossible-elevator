@@ -4,10 +4,16 @@ import { CAB, BUTTON_LAYOUT } from './cab.js';
 import { elevatorChime, doorMotion, rideSound, Muzak } from '../core/audio.js';
 import { floorLabel, floorInText } from '../ui/hud.js';
 import { settings, setSetting } from '../core/settings.js';
+import { PICTURES } from './shaft.js';
+import { Traces } from './traces.js';
 
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const DOOR_TIME = 1.7;
+/** Where the light of each floor comes from, seen from the car (x, y, z), and how large the source is. */
+const VIEW_KEY = { L: [0, 3.9, -6.5, 0.8], 2: [-1.6, 5.2, -5, 0.6], 7: [0.9, 3.8, -3.4, 1.2], 9: [0.3, 1.9, -9, 0.7], 12: [-1.2, 3.6, -7, 0.35], 21: [0, 3.6, -4.2, 1.0], 44: [0.8, 5.0, -5.5, 2.0], '-3': [0.2, 2.6, -2.2, 0.35] };
 export const THIRTEEN = { id: '13', label: '13', level: 13, name: 'Does Not Exist', subtitle: 'Not on the building plans', anomaly: true };
+const VIEW_SUN = { 2: 2.6, 9: 1.6, 12: 1.5 }; // floors with a low, strong sun
+const BEYOND_RIDE = 4.3; // seconds until the ride to 13 stops dead (see Finale._ride)
 const REVEAL_AFTER = 3; // floors visited, not counting the lobby
 
 /**
@@ -15,7 +21,7 @@ const REVEAL_AFTER = 3; // floors visited, not counting the lobby
  * which floor the cab's door portal currently opens onto.
  */
 export class Elevator {
-  constructor({ cabWorld, cab, floors, audio, voice, hud, player }) {
+  constructor({ cabWorld, cab, floors, audio, voice, hud, player, post, doors }) {
     this.cabWorld = cabWorld;
     this.cab = cab;
     this.floors = floors; // array of floor descriptors with .world and .landing
@@ -37,7 +43,14 @@ export class Elevator {
     this.lightFlicker = 1;
     this.queueOpen = false;
     this.finale = null; // set by main
+    this.warmer = null; // set by main: makes floors ready while the car is on its way
+    this._pace = 1;
     this.speed = 0;
+    this._load = 0; // how hard the motor pulls
+    this.post = post;
+    this.shaft = cab.shaft; // what goes by outside the windows
+    cab.carLight.tView.value = doors;
+    this.traces = new Traces({ world: cabWorld, cab, player });
 
     // cab door portal (faces into the cab, +z)
     const pm = new THREE.Matrix4().makeTranslation(0, CAB.doorH / 2, 0);
@@ -204,7 +217,19 @@ export class Elevator {
     this._from = from;
     this.moveDur = this._rideTime(from, f);
     this.moveT = 0.22 * this.moveDur; // already at speed
+    this._prepare(f);
     this.cab.display.set({ dir: Math.sign(f.level - from.level) || 1 });
+    this.shaft.depart(from, f, this.moveDur, 0.22);
+  }
+
+  _prepare(f) { this.warmer?.want(f.world); this._held = 0; this._pace = 1; }
+
+  /** The car idles along, for a few seconds at most, when the floor it is going to is not ready to be seen yet. */
+  _keepPace(dt) {
+    const hold = this.warmer && this.moveT > this.moveDur * 0.45 && this._held < 8 && !this.warmer.ready(this.target.world);
+    if (hold) this._held += dt;
+    this._pace += ((hold ? 0.12 : 1) - this._pace) * (1 - Math.exp(-dt * 2.5));
+    return this._pace;
   }
 
   _rideTime(from, to) { return THREE.MathUtils.clamp(2.6 + Math.abs((to.level ?? 0) - (from.level ?? 0)) * 0.11, 3.0, 7.0); }
@@ -259,6 +284,7 @@ export class Elevator {
       this.state = 'moving';
       this.moveT = 0; this.moveDur = 2.4; this.target = floor; this._remoteCall = true;
       this.linkTo(floor);
+      this._prepare(floor);
     };
     if (this.state === 'closed') go();
     else this.closeDoors(go);
@@ -286,12 +312,14 @@ export class Elevator {
 
   _depart() {
     const f = this.target;
-    if (f.anomaly) { this.state = 'finale'; this.finale.begin(); return; }
+    if (f.anomaly) { this.state = 'finale'; this.shaft.depart(this.current, { level: f.level, beyond: true }, BEYOND_RIDE); this.finale.begin(); return; }
     this.moveDur = this._rideTime(this.current, f);
     this.moveT = 0;
+    this._prepare(f);
     this.state = 'moving';
     this._from = this.current;
     this._remoteCall = false;
+    this.shaft.depart(this._from, f, this.moveDur);
     this.cab.display.set({ dir: Math.sign((f.level ?? 0) - (this.current.level ?? 0)) || 1 });
     this.player.shake = 0.6;
     if (this.audio.ready) this.muzak.setLevel(0.42);
@@ -395,12 +423,12 @@ export class Elevator {
 
     // ride
     if (this.state === 'moving') {
-      this.moveT += dt;
+      this.moveT += dt * this._keepPace(dt);
       const p = this.moveT / this.moveDur;
       // speed profile: accelerate, cruise, decelerate
       const sp = Math.min(1, p / 0.22, (1 - p) / 0.25);
-      this.speed = Math.max(0, sp);
-      if (this.audio.ready && !this._remoteCall) this.ride.setSpeed(this.speed);
+      this.speed = Math.max(0, sp) * this._pace;
+      if (this.audio.ready && !this._remoteCall) this.ride.setSpeed(this.speed * (1 - 0.6 * this.shaft.hush));
       if (!this._remoteCall) {
         this.player.extraOffset.y = Math.sin(this.moveT * 31) * 0.0018 * this.speed + (p < 0.22 ? -0.012 * Math.sin(p / 0.22 * Math.PI) : 0) + (p > 0.75 ? 0.01 * Math.sin((p - 0.75) / 0.25 * Math.PI) : 0);
         // tick the indicator through intermediate floors
@@ -427,20 +455,33 @@ export class Elevator {
       flick = settings.calm ? 1 : this._flick;
     }
     this.lightFlicker = flick;
-    if (this.state !== 'finale') this.cab.setLightLevel(flick);
+    // the motor draws on the same old wiring as the lamps: they sag a little while it pulls, and the shaft shows
+    this._load += ((this.state === 'moving' && !this._remoteCall ? 1 : 0) - this._load) * (1 - Math.exp(-dt * 2.4));
+    if (this.state !== 'finale') this.cab.setLightLevel(flick * (1 - 0.34 * this._load));
     this.cab.panel.update(dt, t, 1);
     this.cab.display.update(dt, t);
     // pulse the newly revealed 13
     const b13 = this.cab.panel.buttons['13'];
     if (b13 && !b13.hidden && this.state !== 'finale') b13.ringMat.emissiveIntensity = Math.max(b13.ringMat.emissiveIntensity, (Math.sin(t * 2.5) * 0.5 + 0.5) * 1.6);
 
-    // spill light from the floor beyond
-    const f = this.current;
-    const sp = this.cab.lights.spill;
-    if (f && f.world && this.state !== 'finale') {
-      sp.color.copy(f.world.spill);
-      sp.intensity = this.doorT * 2.2 * f.world.spillIntensity;
-    } else sp.intensity = 0;
+    this._outside(dt, t);
+  }
+
+  /** What comes in from outside the car: the shaft in the windows during a ride, the light of a floor through the open doors. */
+  _outside(dt, t) {
+    const f = this.current, L = this.cab.carLight, { shaft } = this, moving = this.state === 'moving' && !this._remoteCall, away = this.state === 'finale';
+    if (!moving && !away && (shaft.floor !== f || shaft.ride)) shaft.at(f);
+    shaft.quality = this.post?.quality ?? 'high';
+    shaft.update(dt, { p: moving ? Math.min(1, this.moveT / this.moveDur) : null, beyond: away, stopped: this.finale?._lightsOff, gone: this.finale?.root.visible, open: this.doorT, leak: f?.world });
+    this.traces.update(dt, t, { floor: f, open: moving ? 0 : this.doorT, riding: moving, away, lite: shaft.quality !== 'high' });
+    const lit = f?.world && !away ? f.world.spillIntensity * 0.9 : 0;
+    L.uOpen.value = lit ? this.doorT * CAB.doorW / 2 : 0;
+    L.uSlide.value = this.doorT * (CAB.doorW / 2);
+    if (!lit) return;
+    L.uViewC.value.set(f.world.spill.r, f.world.spill.g, f.world.spill.b).multiplyScalar(lit);
+    L.uViewKey.value.set(...(VIEW_KEY[f.id] ?? VIEW_KEY.L));
+    L.uViewPic.value = PICTURES[f.id] ?? -1;
+    L.uViewStir.value.set(f.id === '7' ? 1 : 0, f.id === '2' ? 1 : 0, (t * (settings.calm ? 0.35 : 1)) % 1200, VIEW_SUN[f.id] ?? 1);
   }
 
   /** Portals in `world` that are open, with how open they are (for audio routing). */

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createIdMaterial } from './post.js';
+import { useBend } from './bend.js';
 
 const _frustum = new THREE.Frustum();
 const _pm = new THREE.Matrix4();
@@ -30,9 +31,16 @@ export class PortalRenderer {
     this.flip = false;
     const state = renderer.state, setMaterial = state.setMaterial.bind(state);
     state.setMaterial = (material, frontFaceCW, ...rest) => setMaterial(material, this.flip ? !frontFaceCW : frontFaceCW, ...rest);
-    // shadow maps are drawn from the lights' own (unreflected) cameras
+    // shadow maps are drawn from the lights' own (unreflected) cameras, of the world as it is before it bends
     const shadowRender = renderer.shadowMap.render.bind(renderer.shadowMap);
-    renderer.shadowMap.render = (...args) => { const f = this.flip; this.flip = false; shadowRender(...args); this.flip = f; };
+    renderer.shadowMap.render = (lights, scene, camera) => {
+      if (!renderer.shadowMap.needsUpdate && !renderer.shadowMap.autoUpdate) return;
+      const f = this.flip;
+      this.flip = false; useBend(null);
+      shadowRender(lights, scene, camera);
+      this.flip = f; useBend(this.bend, camera);
+    };
+    this.bend = null; // how the world being drawn is bent (see bend.js)
     this.stats = { portals: 0, worlds: 0 };
 
     this.maskIncr = new THREE.MeshBasicMaterial({
@@ -114,10 +122,12 @@ export class PortalRenderer {
     r.clear(true, true, true);
     this.clipPlane.copy(NOCLIP);
     this.records.length = 0;
-    this.renderLevel(world, camera, 0, null);
+    this.renderLevel(world, camera, 0, null, new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld));
+    useBend(null);
   }
 
-  renderLevel(world, camera, level, viaPortal) {
+  /** `at`: the spot around which this world stays level when it bends: the visitor, or the doorway it is seen through. */
+  renderLevel(world, camera, level, viaPortal, at) {
     const r = this.renderer;
     this.stats.worlds++;
     _pm.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -126,17 +136,22 @@ export class PortalRenderer {
     _camPos.setFromMatrixPosition(camera.matrixWorld);
     const camPos = _camPos.clone();
     const savedPlane = this.clipPlane.clone();
+    // the bend belongs to the world, but its shape to this one view of it
+    const bend = world.bend?.on ? world.bend.around(at).clone() : null;
+    world.cullable(!bend);
 
     if (level < this.maxDepth) {
-      for (const p of world.portals) {
-        if (!p.isActive()) continue;
+      for (const portal of world.portals) {
+        if (!portal.isActive()) continue;
+        const p = bend ? portal.bent(bend) : portal;
         if (level >= p.maxDepth) continue;
-        if (viaPortal && p === viaPortal.link) continue; // never look back through the portal we came from
+        if (viaPortal && portal === viaPortal.link) continue; // never look back through the portal we came from
         if (!p.visibleFrom(camera, frustum)) continue;
         this.stats.portals++;
         const close = p.plane.distanceToPoint(camPos) < camera.near * 4 + 0.02 && p.containsProjected(camPos, -0.01);
 
         // 1. mark visible portal pixels: stencil level -> level+1
+        useBend(bend, camera);
         if (close) {
           this.fsMaskMatIncr.stencilRef = level;
           this.fsMask.material = this.fsMaskMatIncr;
@@ -158,8 +173,9 @@ export class PortalRenderer {
         const dst = p.link;
         this.clipPlane.copy(dst.plane);
         this.clipPlane.constant += 0.002;
-        this.renderLevel(dst.world, vcam, level + 1, p);
+        this.renderLevel(dst.world, vcam, level + 1, portal, portal.mirror ? at : dst.position);
         this.clipPlane.copy(savedPlane);
+        useBend(bend, camera);
         // 4. restore stencil and write the portal surface depth
         if (close) {
           this.fsMaskMatDecr.stencilRef = level + 1;
@@ -182,14 +198,17 @@ export class PortalRenderer {
     }
     world.visible = true;
     this.flip = flipped;
+    this.bend = bend;
+    useBend(bend, camera);
     r.render(world.scene, camera);
     this.flip = false;
+    this.bend = null;
     r.shadowMap.needsUpdate = false;
     if (this.recordIds) {
       // deeper worlds get higher ids, so the nearer world's stamp never replaces theirs
       const deep = Math.min(level, 4); // ids run to 40; the far end of a hall of mirrors shares the last few
       const id = deep * 8 + Math.min(8, this.records.filter((x) => Math.min(x.level, 4) === deep).length + 1);
-      this.records.push({ id, level, world, matrixWorld: camera.matrixWorld.clone(), plane: new THREE.Vector4(...(viaPortal ? [...viaPortal.link.plane.normal, viaPortal.link.plane.constant] : [0, 0, 0, 0])) });
+      this.records.push({ id, level, world, matrixWorld: camera.matrixWorld.clone(), bend, plane: new THREE.Vector4(...(viaPortal ? [...viaPortal.link.plane.normal, viaPortal.link.plane.constant] : [0, 0, 0, 0])) });
       this.clipPlane.copy(NOCLIP);
       this.idMat.stencilRef = level;
       this.idMat.uniforms.uId.value = id;

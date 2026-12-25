@@ -31,14 +31,36 @@ The lobby, the library, the elevator and the old elevator use light that was wor
 Bake it again after moving a lamp, a wall or a large object in one of those rooms:
 
 ```bash
-CHROME=/path/to/chrome PASSES=3 node scripts/bake/gi.mjs L      # or 21, -3, cab
+CHROME=/path/to/chrome PASSES=3 node scripts/bake/gi.mjs L      # or 21, cab
+CHROME=/path/to/chrome node scripts/bake/abandoned/light.mjs    # the old elevator: one grid for each of its lamps
 ```
 
-The script writes `src/assets/<room>/light.bin`. Each pass adds one bounce. Without a GPU, the elevator takes about a minute and the lobby and library about five.
+The scripts write `src/assets/<room>/light.bin`. Each pass adds one bounce. Without a GPU, the elevator takes about a minute and the lobby and library about five.
+
+What polished surfaces in these rooms reflect is a small baked picture of the room, loaded by `src/core/room.js`. Taking those pictures while the page loads would compile every shader before the first frame. Take them again when a room changes much:
+
+```bash
+CHROME=/path/to/chrome node scripts/bake/rooms.mjs L            # or 21, -3, cab
+```
 
 ## Mirrors
 
 The lobby floor, the puddles in the old elevator and the ground of floor 13 are real reflections. Each is a doorway linked to itself just under a see-through surface. `distanceOnly` gives that surface a distance, so haze and contact shading stop at the floor.
+
+## Worlds that bend
+
+`src/core/bend.js` curls a floor up while it is drawn: the forest rolls into a tube, and the avenue outside the lobby folds overhead. The bend is added to every vertex shader, so ground, trees, buildings and doorways move together, and the air follows. Shadows, sound and collisions stay in the flat world. See [Bending the world](FLOOR_GUIDE.md#bending-the-world).
+
+## Getting floors ready
+
+`src/core/warm.js` keeps the first look at a floor from standing still:
+
+1. While the start screen is up, shaders are compiled in the background, one floor at a time.
+2. When a ride begins, the images of the destination and of its neighbor are sent to the graphics card, two a frame. Then the floor is drawn once at 8 x 8 pixels.
+3. If the floor is still not ready halfway through the ride, the car slows down for up to eight seconds.
+4. A floor that nobody has seen for 25 seconds gives its images back, unless the visitor is on it or next to it.
+
+Three.js overlooks light grids when it compiles ahead of time, so `vite.config.js` patches that one line. The build stops with a message if a new version of Three.js no longer has it. Tests that use `?frozen` or `?shot` run without this step.
 
 ## Quality levels
 
@@ -60,7 +82,7 @@ node scripts/look.mjs shots/look L 21                   # fixed viewpoints on th
 Q=medium SIZE=1920x1080 node scripts/look.mjs shots/look 7
 ```
 
-The script also reports shader errors, draw calls and triangles.
+The script also reports shader errors, draw calls and triangles. To see a floor at a given second of its impossible moment, add `MOMENT=2,8,15`.
 
 ## Rules that are easy to break
 

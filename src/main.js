@@ -3,14 +3,20 @@ import { World } from './core/world.js';
 import { Portal } from './core/portal.js';
 import { PortalRenderer } from './core/renderer.js';
 import { PostFX, installDistanceOutput } from './core/post.js';
-import { installLightGrid, LightGrid, captureEnvironment } from './core/gi.js';
+import { installBend } from './core/bend.js';
+import { installLightGrid, LightGrid } from './core/gi.js';
+import { loadRoom } from './core/room.js';
 import { loadBytes, loadTexture } from './core/assets.js';
 import cabLightUrl from './assets/cab/light.bin?url';
+import cabRoomUrl from './assets/cab/room.webp?url';
 import doorsUrl from './assets/finale/doors.webp?url';
+import { Warmer } from './core/warm.js';
 import { Player } from './core/player.js';
 import { AudioEngine } from './core/audio.js';
 import { Voice } from './core/voice.js';
-import { buildCab, CAB } from './cab/cab.js';
+import { buildCab, CAB_LIGHT } from './cab/cab.js';
+import { loadShaft } from './cab/shaft.js';
+import { loadFinish } from './cab/finish.js';
 import { Elevator } from './cab/elevator.js';
 import { HUD, showFailure } from './ui/hud.js';
 import { settings, setSetting, onSetting } from './core/settings.js';
@@ -54,6 +60,7 @@ renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.shadowMap.autoUpdate = false;
 renderer.info.autoReset = false; // count draw calls for the whole frame (all portal passes)
 installDistanceOutput(renderer);
+installBend(renderer);
 installLightGrid();
 const MAX_PIXELS = 3.7e6; // about 2560 x 1440: a larger window is drawn at this size and scaled up
 
@@ -102,16 +109,18 @@ async function build() {
   await frame();
 
   // ---- the cab ----
+  const doors = await loadTexture(doorsUrl); // a picture of every floor, seen through its door
+  const [cabRoom] = await Promise.all([loadRoom(cabRoomUrl), loadShaft(doors), loadFinish()]);
   const cabWorld = new World('cab', { movement: 'walk', exposure: 1.0, bounds: 30 });
-  const cab = buildCab({ decay: 0, seed: 1 });
+  const cab = buildCab({ seed: 1 });
   cabWorld.add(cab.root);
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const spec = { min: [-0.86, 0.08, 0.2], max: [0.86, 2.38, 2.12], res: [6, 7, 6], from: [0, 1.4, 1.25], room: [[-0.95, 0, 0.12], [0.95, 2.45, 2.2]] };
+  const spec = CAB_LIGHT;
   cab.grid = new LightGrid(spec, await loadBytes(cabLightUrl));
   cabWorld.scene.add(cab.grid);
   cab.setLightLevel(1);
-  cabWorld.gi = { spec };
-  cabWorld.scene.environment = captureEnvironment(renderer, pmrem, cabWorld.scene, spec.from);
+  cabWorld.gi = { spec, pictures: { 'cab/room': () => ({ from: spec.from }) } };
+  cabWorld.scene.environment = cabRoom(pmrem);
   cabWorld.surface = 'stone';
   cabWorld.bloom = { strength: 0.14, radius: 0.35, threshold: 1.0 }; // the ceiling light is large: more than this fogs the view from the back of the car
   // the back-wall mirror is a real reflection: a portal that looks back into its own world
@@ -131,7 +140,6 @@ async function build() {
   const floors = [];
   const ctx = { renderer, audio, camera, pmrem, hud, quality: post.quality };
   const mods = DEV.only ? FLOOR_MODULES.filter((m) => DEV.only.split(',').includes(m.meta.id)) : FLOOR_MODULES;
-  const doors = loadTexture(doorsUrl);
   const loading = mods.map((m) => m.load?.(ctx)); // all at once: they mostly wait for images to decode
   for (const l of loading) l?.catch(() => {}); // reported below, when the floor is built
   for (let i = 0; i < mods.length; i++) {
@@ -157,8 +165,8 @@ async function build() {
   const { connectDoorways } = await import('./core/doorways.js');
   connectDoorways(floors);
 
-  const elevator = new Elevator({ cabWorld, cab, floors, audio, voice, hud, player });
-  const finale = new Finale({ cabWorld, cab, elevator, player, audio, voice, hud, post, renderer, camera, floors, doors: await doors });
+  const elevator = new Elevator({ cabWorld, cab, floors, audio, voice, hud, player, post, doors });
+  const finale = new Finale({ cabWorld, cab, elevator, player, audio, voice, hud, post, renderer, camera, floors, doors });
   elevator.finale = finale;
 
   // landing call buttons
@@ -167,7 +175,11 @@ async function build() {
     f.world.addInteractable(f.landing.callHit, { label: 'Call the elevator', onPress: () => elevator.call(f) });
   }
 
-  return { cabWorld, cab, floors, elevator, finale };
+  // checks drive time by hand and look at one floor: they do without
+  const warmer = DEV.frozen || DEV.shot ? null : new Warmer({ renderer, post, camera, worlds: floors.map((f) => f.world), car: cabWorld });
+  elevator.warmer = warmer;
+
+  return { cabWorld, cab, floors, elevator, finale, warmer };
 }
 
 /* ------------------------------------------------------------------ */
@@ -237,6 +249,7 @@ function draw(dt) {
   const hover = started ? player.updateHover() : null;
   hud.setPrompt(hover ? (player.hoverAt ? hover.label : `${hover.label} (E)`) : null, player.hoverAt);
   syncHud();
+  app.warmer?.update([player.world, app.elevator.current.world, app.elevator.target?.world].filter(Boolean));
   audio.update(camera, player.world, app.elevator.openPortals(player.world), dt);
   portals.beginFrame();
   renderer.info.reset();

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clipShader } from '../common.js';
 import { mulberry32 } from '../../core/noise.js';
+import { aged, GLSL_AGE, U } from './age.js';
 
 const HASH = /* glsl */`
   float h21(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -11,53 +12,73 @@ const FOGV = '#include <fog_pars_vertex>';
 const FOGF = '#include <fog_pars_fragment>';
 const fogU = () => THREE.UniformsUtils.clone(THREE.UniformsLib.fog);
 
+export const DRIP = { every: 3.1, falls: 2.4 }; // seconds of the car's clock: a drop swells, then lets go
+
 /**
- * The drowned floor: old terrazzo under a film of black water. Where it is wet the floor lets the mirrored
- * car below show through (more at a glancing angle); each drip sends rings across it.
+ * The floor: terrazzo crazed by frost, under silt, with a film of black water where it sags. Where it is wet it lets
+ * the mirrored car below show through (more at a glancing angle); each drip sends rings across it.
  */
-export function wetFloor({ map, drip, x, z }) {
-  const uniforms = { uTime: { value: 0 }, uDrips: { value: [-99, -99, -99, -99, -99, -99] }, uDripPos: { value: new THREE.Vector2(drip.x, drip.z) } };
-  const mat = new THREE.MeshStandardMaterial({ map, color: new THREE.Color(0.34, 0.33, 0.3), roughness: 0.8, transparent: true });
-  mat.onBeforeCompile = (sh) => {
+export function wetFloor({ geometry, material, drip }) {
+  const uniforms = { uWet: { value: 1 }, uDripPos: { value: new THREE.Vector2(drip.x, drip.z) }, uMirror: { value: 0 } };
+  material.transparent = true;
+  const before = material.onBeforeCompile;
+  material.onBeforeCompile = (sh, r) => {
+    before.call(material, sh, r);
     Object.assign(sh.uniforms, uniforms);
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
-      .replace('#include <project_vertex>', '#include <project_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>
-      varying vec3 vWPos; uniform float uTime, uDrips[6]; uniform vec2 uDripPos;
-      ${HASH}
+      uniform float uWet, uMirror; uniform vec2 uDripPos; ${HASH}
       float wet = 0.0; vec2 ripple = vec2(0.0);`)
-      .replace('#include <map_fragment>', `#include <map_fragment>
-      {
-        vec2 p = vWPos.xz;
-        float low = vn(p * 1.7 + 3.0) * 0.55 + vn(p * 4.3) * 0.3 + vn(p * 11.0) * 0.15; // the floor sags toward the drip
-        low += 0.38 * smoothstep(1.3, 0.1, length(p - uDripPos));
-        wet = smoothstep(0.46, 0.60, low);
-        for (int i = 0; i < 6; i++) {
-          float age = uTime - uDrips[i];
-          if (age < 0.0 || age > 3.5) continue;
-          vec2 d = p - uDripPos; float r = length(d) + 1e-4, front = age * 0.32;
-          float env = exp(-age * 1.1) * smoothstep(front + 0.03, front - 0.02, r) * smoothstep(0.0, 0.03, r);
-          ripple += (d / r) * cos((r - front) * 70.0) * env / (1.0 + r * 6.0);
-        }
-        ripple += (vec2(vn(p * 14.0 + uTime * 0.6), vn(p * 14.0 - uTime * 0.5)) - 0.5) * 0.02;
-        float damp = smoothstep(0.30, 0.50, low);
-        diffuseColor.rgb *= mix(1.0, 0.42, damp);
-        vec3 V = normalize(cameraPosition - vWPos), N = normalize(vec3(-ripple.x, 1.0, -ripple.y));
-        float mirror = 0.16 + 0.84 * pow(1.0 - max(dot(N, V), 0.0), 3.0);
-        diffuseColor.a = 1.0 - wet * clamp(mirror * (1.0 + dot(ripple, V.xz) * 3.0), 0.0, 0.94);
-      }`)
-      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-      roughnessFactor = mix(mix(roughnessFactor, 0.34, smoothstep(0.0, 0.5, wet)), 0.05, wet);`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
       normal = normalize(normal + (viewMatrix * vec4(-ripple.x, 0.0, -ripple.y, 0.0)).xyz * wet * 0.6);`);
   };
-  const g = new THREE.PlaneGeometry(x[1] - x[0], z[1] - z[0]).rotateX(-Math.PI / 2).translate((x[0] + x[1]) / 2, 0.001, (z[0] + z[1]) / 2);
-  const m = new THREE.Mesh(g, mat);
+  aged(material, 'floor');
+  const m = new THREE.Mesh(geometry, material);
   m.receiveShadow = true;
   m.renderOrder = -1;
   m.name = 'wet-floor';
-  let head = 0;
-  return { mesh: m, uniforms, drip(t) { uniforms.uDrips.value[head] = t; head = (head + 1) % 6; } };
+  return { mesh: m, uniforms };
+}
+
+/** The puddle going home: beads of water that climb from the floor to the rim of the hatch. */
+export function drops({ count, from, to }) {
+  const rnd = mulberry32(17), pos = new Float32Array(count * 3), info = new Float32Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    const a = rnd() * 6.283, d = Math.pow(rnd(), 0.7) * 0.72, e = rnd() * 4, x = e < 2 ? to.x0 + rnd() * (to.x1 - to.x0) : e < 3 ? to.x0 : to.x1, z = e < 1 ? to.z0 : e < 2 ? to.z1 : to.z0 + rnd() * (to.z1 - to.z0);
+    pos.set([THREE.MathUtils.clamp(from.x + Math.cos(a) * d, -0.88, 0.88), 0.004, THREE.MathUtils.clamp(from.z + Math.sin(a) * d, -2.1, -0.2)], i * 3);
+    info.set([x, z, rnd(), rnd()], i * 4);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('aTo', new THREE.BufferAttribute(info, 4));
+  const uniforms = { ...U, uRise: { value: 0 }, uScale: { value: 500 }, uBeam: { value: 1 } };
+  const mat = clipShader({
+    uniforms,
+    vertexShader: /* glsl */`
+      attribute vec4 aTo; uniform float uRise, uScale, uBeam; uniform vec4 uHatch; varying vec3 vC; varying float vA, vLong;
+      void main(){
+        float e = clamp((uRise * 1.75 - aTo.z * 0.95) / 0.75, 0.0, 1.0), climb = e * e;
+        vec3 p = mix(position, vec3(aTo.x, 2.42, aTo.y), vec3(smoothstep(0.1, 1.0, e), climb, smoothstep(0.1, 1.0, e)));
+        vA = smoothstep(0.0, 0.05, e) * smoothstep(1.0, 0.97, e); vLong = 1.0 + 1.5 * e;
+        vec4 mvPosition = modelViewMatrix * vec4(p, 1.0);
+        // @clip
+        gl_Position = projectionMatrix * mvPosition;
+        vec2 q = abs(p.xz - (uHatch.xy + uHatch.zw) * 0.5 - vec2(0.05, 0.12) * (2.45 - p.y)) / (uHatch.zw - uHatch.xy) * 2.0;
+        vC = vec3(0.10, 0.115, 0.13) + vec3(0.42, 0.55, 0.75) * uBeam * smoothstep(1.3, 0.8, max(q.x, q.y));
+        gl_PointSize = vA > 0.0 ? clamp((0.0035 + 0.0065 * aTo.w * aTo.w) * uScale * vLong / -mvPosition.z, 1.5, 40.0) : 0.0;
+      }`,
+    fragmentShader: /* glsl */`
+      varying vec3 vC; varying float vA, vLong;
+      void main(){
+        vec2 c = (gl_PointCoord - 0.5) * 2.0; c.x *= vLong * (1.15 - 0.35 * c.y);
+        float d = length(c); if (d > 1.0 || vA <= 0.0) discard;
+        // a bead shows the room upside down: bright below, dark above, with a glint
+        float rim = smoothstep(0.45, 0.95, d), glint = smoothstep(0.34, 0.1, length(c - vec2(-0.25, -0.35)));
+        gl_FragColor = vec4(vC * (0.35 + 1.6 * smoothstep(-0.4, 0.9, c.y) * (1.0 - rim * 0.4) + 7.0 * glint), vA * mix(0.22, 0.85, max(rim * 0.8, glint)) * smoothstep(1.0, 0.86, d));
+      }`,
+    transparent: true, depthWrite: false,
+  });
+  const points = new THREE.Points(g, mat);
+  points.frustumCulled = false; points.visible = false; points.name = 'drops';
+  return { points, uniforms };
 }
 
 /** Dust motes drifting in the stale air; they catch the shaft light and the tube. */
@@ -82,18 +103,19 @@ export function dust({ count = 700, box, beam }) {
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
   const uniforms = {
-    ...fogU(), uTime: { value: 0 }, uK: { value: 1 }, uScale: { value: 500 }, uBeam: { value: new THREE.Vector3(beam.x, 0, beam.z) },
+    ...fogU(), ...U, uK: { value: 1 }, uBeamK: { value: 1 }, uScale: { value: 500 }, uBeam: { value: new THREE.Vector3(beam.x, 0, beam.z) },
     uTube: { value: new THREE.Vector3() }, uDoorK: { value: 0 },
   };
   const mat = clipShader({
     uniforms,
     vertexShader: /* glsl */`
       ${FOGV}
-      attribute float aSeed; uniform float uTime, uK, uScale, uDoorK; uniform vec3 uBeam, uTube;
+      ${GLSL_AGE}
+      attribute float aSeed; uniform float uK, uScale, uDoorK, uBeamK; uniform vec3 uBeam, uTube;
       varying float vA; varying vec3 vC;
       void main(){
         vec3 p = position;
-        float s = aSeed * 6.2831;
+        float s = aSeed * 6.2831, uTime = uTau;
         p.x += sin(uTime * 0.07 + s * 3.0) * 0.12 + sin(uTime * 0.23 + s) * 0.03;
         p.y += sin(uTime * 0.05 + s * 2.0) * 0.1 - mod(uTime * 0.008 * (0.5 + aSeed), 0.4);
         p.z += cos(uTime * 0.06 + s * 5.0) * 0.12;
@@ -106,7 +128,9 @@ export function dust({ count = 700, box, beam }) {
         float inBeam = smoothstep(beamR, beamR * 0.5, max(abs(bd.x), abs(bd.y)));
         float tube = uK * 0.22 / (1.0 + dot(p - uTube, p - uTube) * 4.0);
         float door = uDoorK * smoothstep(-2.4, -0.2, p.z) * smoothstep(0.5, 0.1, abs(p.x)) * 0.35;
-        vC = vec3(0.65, 0.8, 1.0) * (inBeam * 0.9 + tube) + vec3(1.0, 0.75, 0.5) * door;
+        float old = ageOf(p, 0.0);
+        vC = (vec3(0.65, 0.8, 1.0) * (inBeam * 0.9 * uBeamK + tube) + vec3(1.0, 0.75, 0.5) * door) * mix(0.10, 1.0, old);
+        vC += vec3(2.6, 1.25, 0.40) * uGlow * ageHalo * ageHalo; // it lights up as the years go by
         float tw = 0.6 + 0.4 * sin(uTime * (1.0 + aSeed * 2.0) + s * 7.0);
         // motes right in front of the lens fade out instead of turning into big blobs
         float zc = -mvPosition.z;
@@ -192,7 +216,7 @@ export function sparks(n = 48) {
 export function shaftWalls({ x0, x1, z0, z1, y0, y1, map }) {
   const g = new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0);
   g.translate((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
-  const uniforms = { ...fogU(), uMap: { value: map }, uTime: { value: 0 }, uY0: { value: y0 }, uK: { value: 1 } };
+  const uniforms = { ...fogU(), uMap: { value: map }, uY0: { value: y0 }, uK: { value: 1 } };
   const mat = clipShader({
     uniforms,
     vertexShader: /* glsl */`
@@ -206,7 +230,7 @@ export function shaftWalls({ x0, x1, z0, z1, y0, y1, map }) {
     fragmentShader: /* glsl */`
       ${HASH}
       ${FOGF}
-      uniform sampler2D uMap; uniform float uTime, uY0, uK;
+      uniform sampler2D uMap; uniform float uY0, uK;
       varying vec3 vW; varying vec3 vNw;
       void main(){
         vec3 an = abs(vNw);

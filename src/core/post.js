@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { UNBEND } from './bend.js';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 
 /**
@@ -198,7 +199,7 @@ function volumeMaterial(v, steps) {
   return pass({
     uniforms: {
       tAux: { value: null }, uAuxSize: { value: new THREE.Vector2() }, uProj: { value: new THREE.Vector2() },
-      uId: { value: 0 }, uView: { value: new THREE.Matrix4() }, uPlane: { value: new THREE.Vector4() }, uFarV: { value: v.far ?? 60 },
+      uId: { value: 0 }, uView: { value: new THREE.Matrix4() }, uPlane: { value: new THREE.Vector4() }, bendK: { value: new THREE.Vector4() }, bendFrom: { value: new THREE.Vector4() }, bendTall: { value: new THREE.Vector4() }, uFarV: { value: v.far ?? 60 },
       uShadowMap: { value: null }, uShadowMatrix: { value: new THREE.Matrix4() },
       ...v.uniforms,
     },
@@ -212,6 +213,7 @@ function volumeMaterial(v, steps) {
         return texture(uShadowMap, vec3(c.xy, c.z - 0.0008));
       }` : ''}
       ${v.glsl}
+      ${UNBEND}
       void main() {
         vec4 a = aux(vUv);
         if (abs(a.z - uId) > 0.5) discard;
@@ -231,7 +233,7 @@ function volumeMaterial(v, steps) {
           float f2 = (float(i) + 1.0) / float(${steps});
           float next = start + (end - start) * f2 * mix(f2, 1.0, 0.35);
           float ds = next - last; last = next;
-          vec4 s = volumeAt(eye + dir * t, dir);
+          vec4 s = volumeAt(unbend(eye + dir * t), dir);
           float k = exp(-s.a * ds);
           light += through * s.rgb * (s.a > 1e-5 ? (1.0 - k) / s.a : ds);
           through *= k;
@@ -520,6 +522,8 @@ export class PostFX {
       u.uView.value.copy(rec.matrixWorld);
       u.uPlane.value.copy(rec.plane);
       u.uFarV.value = v.far ?? 60;
+      if (rec.bend) for (const [name, value] of [['bendK', rec.bend.k], ['bendFrom', rec.bend.from], ['bendTall', rec.bend.tall]]) u[name].value.copy(value);
+      else u.bendK.value.w = 0;
       if (v.light) { if (!v.light.shadow.map) continue; u.uShadowMap.value = v.light.shadow.map.depthTexture; u.uShadowMatrix.value.copy(v.light.shadow.matrix); }
       this._draw(m, this.volA);
     }

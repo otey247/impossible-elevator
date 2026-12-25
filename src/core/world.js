@@ -20,10 +20,13 @@ export class World {
     this.exposure = opts.exposure ?? 1.0;
     this.bounds = opts.bounds ?? 400; // radius the player may roam
     this.ground = opts.ground || null; // (x,z) => height
+    this.lift = 0; // metres the visitor is held above the ground
     this.spill = opts.spill || new THREE.Color(1, 1, 1); // light colour that spills into the cab
     this.spillIntensity = opts.spillIntensity ?? 1;
     this.bloom = opts.bloom || null; // { strength, radius, threshold }
+    this.bend = null; // a Bend curls the whole world up while it is drawn (see bend.js)
     this._materials = null;
+    this._culled = null;
     this._stencilLevel = -1;
     this.audio = null; // set by AudioEngine
     this.updaters = [];
@@ -70,11 +73,19 @@ export class World {
     }
   }
 
+  /** Things out of view can only be told apart (and skipped) while the world is not bent. */
+  cullable(yes) {
+    if (yes === !this._culled) return;
+    if (yes) { for (const o of this._culled) o.frustumCulled = true; this._culled = null; return; }
+    this._culled = [];
+    this.scene.traverse((o) => { if (o.frustumCulled) { o.frustumCulled = false; this._culled.push(o); } });
+  }
+
   onUpdate(fn) { this.updaters.push(fn); return fn; }
 
   update(dt, t, ctx) { for (const fn of this.updaters) fn(dt, t, ctx); }
 
-  groundHeight(x, z) { return this.ground ? this.ground(x, z) : 0; }
+  groundHeight(x, z) { return (this.ground ? this.ground(x, z) : 0) + this.lift; }
 
   /* ---------------- collision ---------------- */
   /** Circle obstacle on the XZ plane. */

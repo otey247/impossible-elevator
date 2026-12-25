@@ -13,10 +13,13 @@ The app is one page with no server. Vite bundles the source, recorded sound, mod
 | Settings | `src/core/settings.js` | Preferences and visited floors, saved in the browser |
 | Player | `src/core/player.js` | Look, walk, swim and low gravity, collisions, pressing, crossing doorways |
 | Elevator | `src/cab/elevator.js` | Buttons, doors, rides, announcements, the reveal of floor 13 |
-| Car | `src/cab/cab.js` | The elevator model, button panel and floor indicator |
+| Car | `src/cab/cab.js` | The elevator model, button panel and floor indicator. `traces.js` leaves a little of each visited floor behind |
+| Shaft | `src/cab/shaft.js` | What goes by outside the door windows during a ride |
 | Portals | `src/core/portal.js`, `renderer.js` | Doorway geometry and stencil passes |
 | Image | `src/core/post.js` | Contact shading, volumetric light, bloom and per-world color. See [Graphics and light](graphics.md) |
-| Bounced light | `src/core/gi.js` | Baked light grids and captured reflections for the interiors |
+| Bounced light | `src/core/gi.js`, `room.js` | Baked light grids and reflections for the interiors |
+| Impossible moments | `src/core/moment.js`, `bend.js` | When the strange thing on each floor happens, and the bending of whole worlds |
+| Preparation | `src/core/warm.js` | Compiles floors ahead of time, sends their images during the ride and gives them back later |
 | Floors | `src/floors/` | One module per floor. See the [floor guide](FLOOR_GUIDE.md) |
 | Doorways | `src/core/doorways.js`, `landing.js` | Doors between floors (2 and 7, 9 and 12, 21 and 44) and the elevator door on each floor |
 | Floor 13 | `src/finale/` | The unfolding car, the endless building, and the way out of the sequence |
@@ -25,7 +28,7 @@ The app is one page with no server. Vite bundles the source, recorded sound, mod
 ## How a ride works
 
 1. A press on the panel or in the floor list calls `requestFloor`. Pressing a different button during the ride changes the destination.
-2. The doors close and the car rides for three to seven seconds, depending on distance.
+2. The doors close and the car rides for three to seven seconds, depending on distance. The destination is made ready meanwhile, and the car slows down if that takes longer.
 3. On arrival, `linkTo` connects the car's door portal to the landing portal of the new floor.
 4. The doors open. The renderer now draws that floor through the doorway, and its sound fades up with the opening.
 5. When the player's eye crosses the doorway plane, position, view and velocity are carried into the other world in the same frame.

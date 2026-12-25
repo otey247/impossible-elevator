@@ -109,6 +109,16 @@ A dash means absent. An empty pair of quotes means an empty string.
 | fail.action<br>visitor · any failure<br>Recover from a problem<br>visible text · en-US | add | - | Reload the page<br>location=index.html | Does what the text says.<br>index.html on branch claude/human-centered-ux<br>INT-04 |
 | fail.details<br>visitor · any failure<br>Recover from a problem<br>visible text · en-US | add | - | Error details<br>location=index.html | Keeps the technical message available without leading with it.<br>index.html on branch claude/human-centered-ux<br>COPY-02 |
 
+## Impossible moments
+
+Changed when every floor got an event of its own.
+
+| ID and context | Decision | Before | After | Reason and evidence |
+| --- | --- | --- | --- | --- |
+| start.lede<br>visitor · start screen<br>Enter the elevator<br>visible text · en-US | rewrite | Press a floor button and the doors open on a place that could not fit inside the building. After you visit three floors, a new button appears. | Press a floor button and the doors open on a place that could not fit inside the building. Stay a while and watch what it does. After you visit three floors, a new button appears. | Each floor now does something impossible a few seconds after arrival. Someone who leaves at once would miss it.<br>index.html on branch claude/wilder-floors<br>COPY-05 |
+| calm.start<br>visitor · start screen<br>Avoid discomfort<br>visible text · en-US | rewrite | Some floors have flickering light, and one has a long camera move. | Some floors flicker, shake or lift you off the ground, and one has a long camera move. | Names the new kinds of movement, so people can decide before they enter.<br>index.html on branch claude/wilder-floors<br>A11Y-06 |
+| calm.menu<br>visitor · menu open<br>Avoid discomfort<br>visible text · en-US | rewrite | Steadies the camera and lights, and replaces the long camera move with a still view. | Steadies the camera and lights, stops floors from lifting you, and replaces the long camera move with a still view. | Says what the setting changes on floor 2.<br>index.html on branch claude/wilder-floors<br>A11Y-06 |
+
 ## Kept
 
 | ID and context | Decision | Before | After | Reason and evidence |
