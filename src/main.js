@@ -10,6 +10,7 @@ import { loadBytes, loadTexture } from './core/assets.js';
 import cabLightUrl from './assets/cab/light.bin?url';
 import cabRoomUrl from './assets/cab/room.webp?url';
 import doorsUrl from './assets/finale/doors.webp?url';
+import { Warmer } from './core/warm.js';
 import { Player } from './core/player.js';
 import { AudioEngine } from './core/audio.js';
 import { Voice } from './core/voice.js';
@@ -174,7 +175,11 @@ async function build() {
     f.world.addInteractable(f.landing.callHit, { label: 'Call the elevator', onPress: () => elevator.call(f) });
   }
 
-  return { cabWorld, cab, floors, elevator, finale };
+  // checks drive time by hand and look at one floor: they do without
+  const warmer = DEV.frozen || DEV.shot ? null : new Warmer({ renderer, post, camera, worlds: floors.map((f) => f.world), car: cabWorld });
+  elevator.warmer = warmer;
+
+  return { cabWorld, cab, floors, elevator, finale, warmer };
 }
 
 /* ------------------------------------------------------------------ */
@@ -244,6 +249,7 @@ function draw(dt) {
   const hover = started ? player.updateHover() : null;
   hud.setPrompt(hover ? (player.hoverAt ? hover.label : `${hover.label} (E)`) : null, player.hoverAt);
   syncHud();
+  app.warmer?.update([player.world, app.elevator.current.world, app.elevator.target?.world].filter(Boolean));
   audio.update(camera, player.world, app.elevator.openPortals(player.world), dt);
   portals.beginFrame();
   renderer.info.reset();

@@ -43,6 +43,8 @@ export class Elevator {
     this.lightFlicker = 1;
     this.queueOpen = false;
     this.finale = null; // set by main
+    this.warmer = null; // set by main: makes floors ready while the car is on its way
+    this._pace = 1;
     this.speed = 0;
     this._load = 0; // how hard the motor pulls
     this.post = post;
@@ -215,8 +217,19 @@ export class Elevator {
     this._from = from;
     this.moveDur = this._rideTime(from, f);
     this.moveT = 0.22 * this.moveDur; // already at speed
+    this._prepare(f);
     this.cab.display.set({ dir: Math.sign(f.level - from.level) || 1 });
     this.shaft.depart(from, f, this.moveDur, 0.22);
+  }
+
+  _prepare(f) { this.warmer?.want(f.world); this._held = 0; this._pace = 1; }
+
+  /** The car idles along, for a few seconds at most, when the floor it is going to is not ready to be seen yet. */
+  _keepPace(dt) {
+    const hold = this.warmer && this.moveT > this.moveDur * 0.45 && this._held < 8 && !this.warmer.ready(this.target.world);
+    if (hold) this._held += dt;
+    this._pace += ((hold ? 0.12 : 1) - this._pace) * (1 - Math.exp(-dt * 2.5));
+    return this._pace;
   }
 
   _rideTime(from, to) { return THREE.MathUtils.clamp(2.6 + Math.abs((to.level ?? 0) - (from.level ?? 0)) * 0.11, 3.0, 7.0); }
@@ -271,6 +284,7 @@ export class Elevator {
       this.state = 'moving';
       this.moveT = 0; this.moveDur = 2.4; this.target = floor; this._remoteCall = true;
       this.linkTo(floor);
+      this._prepare(floor);
     };
     if (this.state === 'closed') go();
     else this.closeDoors(go);
@@ -301,6 +315,7 @@ export class Elevator {
     if (f.anomaly) { this.state = 'finale'; this.shaft.depart(this.current, { level: f.level, beyond: true }, BEYOND_RIDE); this.finale.begin(); return; }
     this.moveDur = this._rideTime(this.current, f);
     this.moveT = 0;
+    this._prepare(f);
     this.state = 'moving';
     this._from = this.current;
     this._remoteCall = false;
@@ -408,11 +423,11 @@ export class Elevator {
 
     // ride
     if (this.state === 'moving') {
-      this.moveT += dt;
+      this.moveT += dt * this._keepPace(dt);
       const p = this.moveT / this.moveDur;
       // speed profile: accelerate, cruise, decelerate
       const sp = Math.min(1, p / 0.22, (1 - p) / 0.25);
-      this.speed = Math.max(0, sp);
+      this.speed = Math.max(0, sp) * this._pace;
       if (this.audio.ready && !this._remoteCall) this.ride.setSpeed(this.speed * (1 - 0.6 * this.shaft.hush));
       if (!this._remoteCall) {
         this.player.extraOffset.y = Math.sin(this.moveT * 31) * 0.0018 * this.speed + (p < 0.22 ? -0.012 * Math.sin(p / 0.22 * Math.PI) : 0) + (p > 0.75 ? 0.01 * Math.sin((p - 0.75) / 0.25 * Math.PI) : 0);
