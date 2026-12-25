@@ -11,6 +11,7 @@ import * as THREE from 'three';
 export function createForestEnv({ sunDir, sunColor, canopyH, goboTex, goboCenter, goboSize, fogCol, fogSun, fog, noiseTex, trunks }) {
   const U = {
     uTime: { value: 0 },
+    uRoll: { value: 0 }, // 1 while the land is rolled into a tube (see roll.js)
     uWind: { value: 0.3 },
     uSunDir: { value: sunDir.clone() },
     uSunCol: { value: sunColor.clone() },
@@ -25,6 +26,7 @@ export function createForestEnv({ sunDir, sunColor, canopyH, goboTex, goboCenter
 
   const GLSL = /* glsl */`
 uniform float uTime;
+uniform float uRoll;
 uniform float uWind;
 uniform vec3 uSunDir;
 uniform vec3 uSunCol;
@@ -35,6 +37,7 @@ uniform vec3 uFogSun;
 uniform vec4 uFogP;
 uniform sampler2D uNoiseT;
 uniform vec3 uTrunk[${trunks.length}];
+const vec3 ROLL_END = vec3(-0.080, 0.105, -0.991);
 vec2 goboUV(vec3 wp){
   float t = (uGoboXf.x - wp.y) / uSunDir.y;
   vec2 p = wp.xz + uSunDir.xz * t;
@@ -117,7 +120,7 @@ vec3 mirrored(vec3 p, vec3 r){
       let vs = sh.vertexShader, fs = sh.fragmentShader;
       vs = vs.replace('#include <common>', `#include <common>\nuniform float uTime;\nuniform float uWind;\nvarying vec3 vWPos;\n${sway ? 'attribute vec2 aSway;\n' : ''}${extra.vpars || ''}`);
       if (billboard) {
-        vs = vs.replace('#include <beginnormal_vertex>', `vec2 toEye = normalize(cameraPosition.xz - instanceMatrix[3].xz);
+        vs = vs.replace('#include <beginnormal_vertex>', `vec2 toEye = normalize(eyeFrom(instanceMatrix[3].xyz).xz - instanceMatrix[3].xz);
           vec3 objectNormal = vec3(toEye.x, 0.0, toEye.y);`);
       }
       vs = vs.replace('#include <begin_vertex>', /* glsl */`#include <begin_vertex>

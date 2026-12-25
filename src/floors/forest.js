@@ -15,6 +15,7 @@ import { fernGeometry, sorrelGeometry, huckleberryGeometry, litterGeometry, stic
 import { forestSky, lightShafts, dustMotes, mistBanks, butterflies, creekWater } from './forest/atmos.js';
 import { TREES } from './forest/atlas.js';
 import { forestSoundscape } from './forest/sound.js';
+import { stageRoll } from './forest/roll.js';
 import { bandedEnvironment } from './forest/util.js';
 import barkC from '../assets/forest/bark_c.webp?url';
 import barkH from '../assets/forest/bark_h.webp?url';
@@ -605,11 +606,14 @@ export function create(ctx) {
         float mist = texture(uNoiseT, p.xz * 0.018 + uTime * vec2(0.004, 0.002) + p.y * 0.01).r;
         float low = exp(-max(p.y, 0.0) * 0.085);
         float density = 0.0035 + 0.015 * low * smoothstep(0.15, 0.95, mist);
+        density *= 1.0 - uRoll * mix(0.45, 0.86, smoothstep(8.0, 40.0, p.y)); // the air is clear up in the middle of the roll
         float c = dot(rd, uSunDir);
         // two lobes: a tight glow round the sun and a faint wash everywhere else
         float phase = 0.055 + 0.30 * 0.36 / pow(1.64 - 1.6 * c * 0.8 + 1e-3, 1.5);
         float sun = canopyGobo(p) * sunVisible(p);
-        return vec4(density * (uSunCol * sun * phase * vec3(1.15, 0.98, 0.72) + vec3(0.050, 0.088, 0.094)), density);
+        // rolled up, the far end of the tube is the only way in for the morning, and it glares
+        vec3 glare = uRoll * vec3(1.7, 0.95, 0.40) * (pow(max(dot(rd, ROLL_END), 0.0), 24.0) * 1.6 + 0.05);
+        return vec4(density * (uSunCol * sun * phase * vec3(1.15, 0.98, 0.72) + vec3(0.050, 0.088, 0.094) + glare), density);
       }`,
   };
   const beams = lightShafts(env, shafts);
@@ -660,9 +664,14 @@ export function create(ctx) {
     if ((x - at.x) ** 2 + (z - at.y) ** 2 > 4) { at.set(x, z); for (const f of fields) f.split(x, z); }
   });
 
+  const rollSounds = stageRoll(world, {
+    env, materials: { bark: M.bark, spray: M.spray },
+    layout: { ground, high, clear: (x, z) => creekD(x, z) > 6 },
+  });
+
   ctx.audio.registerWorld(world, {
     reverb: { seconds: 2.8, decay: 3.2, wet: 0.22, tone: 4200 },
-    setup: (audio, bus) => forestSoundscape(audio, bus, world, { creek, trees: treeNear, env }),
+    setup: (audio, bus) => { rollSounds(audio, bus); return forestSoundscape(audio, bus, world, { creek, trees: treeNear, env }); },
   });
   world.userData = { buildMs: performance.now() - T0 };
   return world;

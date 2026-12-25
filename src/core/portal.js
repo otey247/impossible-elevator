@@ -62,6 +62,15 @@ export class Portal {
     return target.multiplyMatrices(this.link.matrix, FLIP).multiply(this.inverse);
   }
 
+  /** This portal as it stands in its world while that is bent: moved and tipped with the ground it is on. */
+  bent(bend) {
+    const p = Object.create(this);
+    p.matrix = bend.matrix(this.matrix);
+    p.sees = null; // written for the flat world
+    p.updateDerived();
+    return p;
+  }
+
   isActive() { return !!this.link && this.enabled() && this.link.enabled(); }
 
   /** Visible (front-facing, in frustum) from the camera? */

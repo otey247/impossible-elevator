@@ -13,10 +13,11 @@ export class Moment {
   /**
    * after: seconds on the floor before it begins; length: seconds it lasts;
    * again: seconds of calm before it may repeat (0: once per visit to the page);
+   * outside: it waits until the visitor has stepped out of the car, for something that can't be seen from in there
    * begin / end: called once when it starts and when it is over
    */
-  constructor(world, { after = 7, length = 30, again = 60, play, begin = null, end = null }) {
-    Object.assign(this, { world, after, length, again, play, begin, end });
+  constructor(world, { after = 7, length = 30, again = 60, outside = false, play, begin = null, end = null }) {
+    Object.assign(this, { world, after, length, again, outside, play, begin, end });
     this.t = -1; // seconds into the moment, or -1 while nothing is happening
     this.wait = after;
     world.onUpdate((dt, _, ctx) => this._tick(dt, ctx));
@@ -34,6 +35,7 @@ export class Moment {
   _tick(dt, ctx) {
     if (!this.attended(ctx)) return;
     if (this.t < 0) {
+      if (this.outside && !ctx.isCurrent) return;
       if ((this.wait -= dt) > 0) return;
       this.t = 0;
       this.begin?.(ctx);

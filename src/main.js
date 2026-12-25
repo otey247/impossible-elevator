@@ -3,6 +3,7 @@ import { World } from './core/world.js';
 import { Portal } from './core/portal.js';
 import { PortalRenderer } from './core/renderer.js';
 import { PostFX, installDistanceOutput } from './core/post.js';
+import { installBend } from './core/bend.js';
 import { installLightGrid, LightGrid, captureEnvironment } from './core/gi.js';
 import { loadBytes, loadTexture } from './core/assets.js';
 import cabLightUrl from './assets/cab/light.bin?url';
@@ -54,6 +55,7 @@ renderer.shadowMap.type = THREE.PCFShadowMap;
 renderer.shadowMap.autoUpdate = false;
 renderer.info.autoReset = false; // count draw calls for the whole frame (all portal passes)
 installDistanceOutput(renderer);
+installBend(renderer);
 installLightGrid();
 const MAX_PIXELS = 3.7e6; // about 2560 x 1440: a larger window is drawn at this size and scaled up
 

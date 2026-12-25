@@ -5,6 +5,7 @@ import { mulberry32 } from '../../core/noise.js';
 /** Sky seen through canopy gaps: bright, warm toward the low sun, fogged at the horizon. */
 export function forestSky(env) {
   const mat = clipShader({
+    defines: { NO_BEND: '' },
     uniforms: { ...env.U },
     vertexShader: /* glsl */`
       varying vec3 vDir;
@@ -26,6 +27,8 @@ export function forestSky(env) {
         col += vec3(1.0, 0.74, 0.42) * (pow(s, 6.0) * 0.9 + pow(s, 40.0) * 2.5) + vec3(1.0, 0.86, 0.62) * pow(s, 700.0) * 14.0;
         // low down there is only more forest: haze, brightest under the sun
         col = mix(col, fogColorFor(d) * (1.0 + 1.6 * smoothstep(-0.05, 0.3, d.y)), 1.0 - smoothstep(0.16, 0.62, d.y));
+        float end = max(dot(d, ROLL_END), 0.0);
+        col = mix(col, vec3(1.9, 1.25, 0.62) * (0.8 + 2.2 * pow(end, 40.0)) + vec3(1.0, 0.86, 0.62) * smoothstep(0.9990, 0.9996, end) * 26.0, uRoll * smoothstep(0.80, 0.92, end));
         gl_FragColor = vec4(col, 1.0);
       }`,
     side: THREE.BackSide, depthWrite: false, fog: false,
