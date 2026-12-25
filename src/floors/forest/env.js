@@ -159,6 +159,8 @@ vec3 mirrored(vec3 p, vec3 r){
             vec2 tx = vMapUv * vec2(textureSize(map, 0)), dx = dFdx(tx), dy = dFdy(tx);
             diffuseColor.a *= 1.0 + 0.16 * clamp(0.5 * log2(min(max(dot(dx, dx), dot(dy, dy)), 4.0 * min(dot(dx, dx), dot(dy, dy)) + 1.0)), 0.0, 4.0);
           }`);
+        // afloat among the crowns (see roll.js), boughs right in front of the eye draw back
+        if (sway === 'bough') fs = fs.replace('#include <alphatest_fragment>', 'diffuseColor.a *= mix(1.0, smoothstep(3.0, 9.0, 1.0 / gl_FragCoord.w), uRoll);\n#include <alphatest_fragment>');
         // one pixel of soft edge for the multisampling. (three's own version divides by the slope of
         // alpha, which is zero inside a leaf: some drivers then drop the pixel)
         fs = fs.replace('#include <alphatest_fragment>', /* glsl */`
