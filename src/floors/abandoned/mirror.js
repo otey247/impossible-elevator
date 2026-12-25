@@ -55,17 +55,16 @@ export function buildMirror(world, { glass, sheet, pieces, portalDepth, enabled 
         lay(mix(vec3(0.085, 0.060, 0.036), vec3(0.010, 0.009, 0.008), smoothstep(0.1, 0.7, gone)), gone * 0.97);
         float film = clamp((m.a - 0.12) * 0.62 + (G2.r - 0.42) * 0.22, 0.02, 0.85) * K;
         lay(vec3(0.135, 0.118, 0.092), film);
-        // a crack is a slit of air in the glass: dark on one side, catching the light on the other
-        float d = m.r * 18.0, px = length(vec2(dFdx(vPane.x), dFdy(vPane.x))) * 1740.0; // both in millimetres
+        // a crack is a slit of air in the glass: dark, but for the stretches that catch the light
+        float d = max(m.r * 18.0 - 0.9, 0.0), px = length(vec2(dFdx(vPane.x), dFdy(vPane.x))) * 1740.0; // both in millimetres; a line between two rows of texels never reads as nought
         float w = max(0.55, px * 0.42), thin = clamp(2.8 / px, 0.45, 1.0), old = smoothstep(0.15, 0.7, K);
-        vec2 slope = vec2(dFdx(m.r), dFdy(m.r));
         float line = smoothstep(w + px * 0.55, w - px * 0.45, d) * old, side = smoothstep(max(3.2, px * 1.6), 0.0, d) * old;
-        float lit = smoothstep(-0.4, 0.9, (slope.x + slope.y) / (length(slope) + 1e-5)) * smoothstep(0.30, 0.52, G.r);
+        float lit = 0.75 * smoothstep(0.34, 0.56, G.r);
         lay(vec3(0.015, 0.019, 0.018), side * 0.62 * thin);
         lay(mix(vec3(0.02, 0.026, 0.025), vec3(0.55, 0.64, 0.62), lit), line * (0.25 + 0.75 * thin));
         // the first crack, as thin as a hair, before all of it goes
         float r = length((vPane - uHit) * vec2(1.74, 1.305));
-        lay(vec3(0.7, 0.75, 0.73), smoothstep(w + px * 0.55, w - px * 0.45, d) * smoothstep(uNick, uNick - 0.02, r) * (1.0 - K) * 0.8);
+        lay(vec3(0.7, 0.75, 0.73), smoothstep(w + px * 0.35, w - px * 0.45, d) * smoothstep(uNick, uNick * 0.6 - 0.001, r) * (1.0 - K) * 0.55);
         // breath on the far side of the glass
         vec2 o = (vPane - vec2(0.47, 0.50)) / vec2(0.46, 0.34);
         lay(vec3(0.62, 0.60, 0.56), uBreath * 0.55 * smoothstep(1.15, 0.15, length(o) + (G.r - 0.42) * 0.45) * (0.7 + 0.5 * G2.g));

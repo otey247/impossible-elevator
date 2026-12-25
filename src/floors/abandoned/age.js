@@ -155,6 +155,8 @@ const KINDS = {
       if (under) old *= 0.25 + 0.75 * smoothstep(0.0, 0.07, rim) * smoothstep(0.0, 0.25, vSheet.y + 0.05);
       old = mix(old, vec3(dot(old, vec3(0.4))) * vec3(1.05, 0.95, 0.82), 0.35) * (1.0 - 0.6 * smoothstep(0.35, 0.7, G.r));
       diffuseColor.rgb = mix(fresh, old, smoothstep(0.0, 0.7, K)); rust = 0.8;`,
+    // veneer is thin: the underside of a sheet glows with the light that falls on its face
+    after: 'reflectedLight.indirectDiffuse += BRDF_Lambert(material.diffuseColor) * max(gridC[0], vec3(0.0)) * (gl_FrontFacing ? 0.3 : 4.0) * K;',
   },
   steel: { color: corrode('', STEEL), bump: true },
   brass: { color: corrode('- 0.05', BRASS), bump: true },
@@ -224,14 +226,14 @@ const KINDS = {
   pane: { color: '' },
   piece: { color: '', rough: 'metalnessFactor = 1.0 - rust; roughnessFactor = mix(0.05, 0.92, rust);' },
   /** Things that were not there when the car was new. */
-  old: { color: /* glsl */`if (K < 0.55 + N01 * 0.7) discard;${DUST.replaceAll('0.92', '0.55')}` },
+  old: { color: /* glsl */`if (K < clamp(0.55 + N01 * 0.7, 0.05, 0.95)) discard;${DUST.replaceAll('0.92', '0.55')}` },
   /** Yellowed acrylic from the ceiling light: mottled, streaked, and letting some light through. */
   plastic: {
-    color: /* glsl */`if (K < 0.55 + N01 * 0.7) discard;
+    color: /* glsl */`if (K < clamp(0.55 + N01 * 0.7, 0.05, 0.95)) discard;
       diffuseColor.rgb *= mix(vec3(0.16, 0.12, 0.07), vec3(0.85, 0.80, 0.70), smoothstep(0.15, 0.65, 1.0 - G.r * 0.9 - G.b * 0.6 + 0.35 * (G2.g - 0.5)));
       diffuseColor.rgb *= mix(0.4, 1.0, smoothstep(0.1, 0.5, G.a)) * mix(0.35, 1.0, smoothstep(0.0, 0.16, vAgeP.y + 0.05 * G2.r)); rust = 0.35 + 0.6 * G.r;`,
   },
-  bare: { color: /* glsl */`if (K < 0.55 + N01 * 0.7) discard;` },
+  bare: { color: /* glsl */`if (K < clamp(0.55 + N01 * 0.7, 0.05, 0.95)) discard;` },
   /** Glass over a lamp: grey with dust once the lamp is dead. */
   lamp: { color: /* glsl */`diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.055, 0.047, 0.036) * (0.5 + G2.r), K); rust = K;`, lamp: true },
   /** The ceiling light: yellowed, stained, and broken away round the hatch. */
@@ -271,6 +273,10 @@ export function aged(mat, kind, vertex = null) {
         metalnessFactor *= 1.0 - max(rust * 0.94, 0.12 * K);${k.rough ?? ''}`)
         .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n${k.normal || ''}${k.bump ? 'normal = ageNormal(normal, ageBump, -vViewPosition);' : ''}`)
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n${k.lamp ? 'totalEmissiveRadiance *= pow(1.0 - K, 3.0) * uPower;' : ''}${k.glow ?? ''}${ADDED}`)
+        .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+#ifdef LIGHT_GRID
+${k.after ?? ''}
+#endif`)
         .replace('#include <lights_physical_fragment>', `#include <lights_physical_fragment>
         #ifdef USE_CLEARCOAT
           material.clearcoat *= 1.0 - smoothstep(0.0, 0.5, K);
