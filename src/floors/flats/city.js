@@ -105,11 +105,13 @@ export function nightCity({ quality }) {
         if (kind < 2.5 && kind != 1.0) {
           float endless = step(1.5, kind), office = step(0.55, fract(seed * 17.3));
           vec2 cell = mix(vec2(2.5 + 1.6 * fract(seed * 7.7), 3.5 + 0.5 * fract(seed * 3.1)), vec2(2.75, 4.0), endless), q = vF / cell, w = px / cell; q.x += 0.5;
-          vec2 id = floor(q), f = q - id; float far = smoothstep(0.23, 0.62, max(w.x, w.y));
+          vec2 id = floor(q), f = q - id; float far = smoothstep(0.20, 0.48, max(w.x, w.y));
           float share = mix(0.10 + 0.26 * fract(seed * 5.9), 0.50, endless), rowH = h1(vec3(id.y, seed * 91.0, 3.0 + vN.x + vN.z * 2.0)), row = step(0.90 - 0.10 * office, rowH) + 0.45 * step(rowH, 0.12);
           float s2 = seed * 57.0 + vN.x * 3.0 + vN.z * 7.0, h = h1(vec3(id, s2)), b = h1(vec3(id.yx, s2 + 9.0)), c = h1(vec3(id * 1.7, s2 + 4.0));
           float on = max(step(h, share), step(1.0, row) * step(0.08, h)) * step(h1(vec3(id, s2 + 21.0)) * 0.55 + 0.42 * min(vP.y / 900.0, 1.0), uGlow * 1.01 - 0.005);
-          float pane = soft(f.x, 0.20, 0.80, w.x * 0.9) * soft(f.y, 0.20, 0.78, w.y * 0.9), split = 1.0 - 0.75 * span(f.x, 0.475, 0.525, w.x) * (1.0 - smoothstep(0.05, 0.11, w.x));
+          // a dot of three by three pixels comes out of the antialiasing as a cross: small windows grow taller, and lit rows join up
+          float small = smoothstep(0.09, 0.17, w.x), strip = small * step(1.0, row); small = 0.13 * (small - strip); strip *= 0.45;
+          float pane = soft(f.x, 0.20 - strip, 0.80 + strip, w.x * 0.9) * soft(f.y, 0.20 - small, 0.78 + small, w.y * 0.9), split = 1.0 - 0.75 * span(f.x, 0.475, 0.525, w.x) * (1.0 - smoothstep(0.05, 0.11, w.x));
           vec3 near = lamp(mix(c, c * 0.7, step(1.0, row))) * on * pane * split * (0.16 + 1.7 * b * b * b * b + 0.22 * step(1.0, row)) * (0.55 + 0.75 * f.y);
           // too small to count: patches of more and less, no finer than the pixel
           vec2 s = exp2(ceil(log2(max(w * 2.0, 1.0)))); float patches = h1(vec3(floor(q / s), s2 + s.x)), wide = h1(vec3(floor(q / vec2(6.0, 5.0)), s2));
