@@ -10,8 +10,9 @@ import { AuroraSky } from './polar/aurora.js';
 import { polarSky, polarStars, mountains, icebergs } from './polar/sky.js';
 import { groundLight, snowField, blackIce, pressureRidges, mergeGeometries } from './polar/terrain.js';
 import { buildShip } from './polar/ship.js';
-import { spindrift, diamondDust, polarHaze } from './polar/fx.js';
+import { spindrift, diamondDust, breath, polarHaze } from './polar/fx.js';
 import { polarSoundscape } from './polar/sound.js';
+import { stageVoyage } from './polar/voyage.js';
 
 export const meta = { id: '44', label: '44', level: 44, name: 'The Polar Night', subtitle: 'Aurora over the frozen sea', voice: '44' };
 
@@ -24,6 +25,8 @@ export const meta = { id: '44', label: '44', level: 44, name: 'The Polar Night',
  * Mountains, icebergs, snow survey, ship and lantern light are simulated and path-traced offline
  * (scripts/bake/polar). Reflections: whatever can be seen in the ice has a mirrored twin below
  * y = 0 and the snow simply opens where the ice is bare, so they cost no extra render pass.
+ *
+ * Once a visitor has taken her for part of the landscape, she breaks out and sails over their head (polar/voyage.js).
  */
 export const load = (ctx) => loadPolar(ctx);
 
@@ -85,13 +88,17 @@ export function create(ctx) {
 
   /* ---------- air ---------- */
   world.add(spindrift(env, { count: high ? 5200 : 2200 }), diamondDust(env, { count: high ? 1800 : 800 }));
-  world.volume = polarHaze(env, ship.lamps.length > 3 ? [{ p: ship.lamps[0].p.clone().lerp(ship.lamps[2].p, 0.5), s: 2.4 }, ship.lamps[ship.lamps.length - 1]] : ship.lamps);
+  const mist = breath(env); world.add(mist.mesh);
+  world.volume = polarHaze(env, ship.lamps[ship.lamps.length - 1]);
+
+  /* ---------- the impossible: she sails ---------- */
+  world.moment = stageVoyage(world, env, assets, light, ship);
 
   /* ---------- time ---------- */
   world.userData.aurora = 1;
-  world.onUpdate((dt, t) => {
+  world.onUpdate((dt, t, ctx) => {
     const slow = settings.calm ? 0.5 : 1;
-    U.uTime.value = t;
+    U.uTime.value = t; mist.update(dt, t, ctx);
     // the aurora breathes, and now and then surges
     const surge = Math.pow(Math.max(0, Math.sin(t * 0.021 + 1.1) * Math.sin(t * 0.0137 + 0.4)), 2) * 0.5 * slow;
     const a = 0.92 + 0.10 * Math.sin(t * 0.07) + 0.05 * Math.sin(t * 0.23 + 1.7) * slow + surge;

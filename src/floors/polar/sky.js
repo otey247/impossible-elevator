@@ -69,7 +69,10 @@ export function polarSky(env) {
         vec3 mz = vec3(0.0296, 0.9911, 0.1288); vec2 fr = vec2(dot(m, vec3(1.0, -0.03, 0.0)), dot(m, vec3(0.0, -0.13, 1.0))); float ph = atan(fr.y, fr.x), fall = smoothstep(0.99, 0.90, dot(m, mz));
         float r1 = vn2(vec2(ph * 46.0, uTime * 0.05)), r2 = vn2(vec2(ph * 118.0 + 7.0, uTime * 0.09)), r3 = vn2(vec2(ph * 260.0, uTime * 0.12));
         float ray = mix(1.0, 0.40 + 0.70 * r1 + 0.55 * r2 * r2 + 0.45 * r3 * r3, fall);
-        vec3 au = aurora(m, 0.0); au *= mix(ray, 1.0, 0.2 * smoothstep(0.6, 2.0, au.g));
+        float near_ = 0.0; vec3 am = m;
+        if (uBow.w > 0.0) { // the curtains part round the ship like water round a bow, and pile up bright beside her
+          float a = acos(clamp(dot(m, uBow.xyz), -1.0, 1.0)); vec3 e = (m - uBow.xyz * cos(a)) / max(sin(a), 0.02); float k = a / 0.62, g = exp(-k * k), d = a * (1.0 - 0.80 * uBow.w * g); am = normalize(uBow.xyz * cos(d) + e * sin(d)); am.y = max(am.y, 0.02); near_ = uBow.w * (0.75 * exp(-pow((a - 0.52) * 5.5, 2.0)) - 0.66 * exp(-a * a * 9.0)); }
+        vec3 au = aurora(am, 0.0) * (1.0 + near_); au *= mix(ray, 1.0, 0.2 * smoothstep(0.6, 2.0, au.g));
         col += haze + au * uAur + aurora(m, 5.0) * uAur * 0.16;
         col = mix(col, white * 3.6 * (0.55 + 0.45 * limb) * (1.0 - 0.42 * seas), disc);
         col = mix(col, airGlow(m), exp(-y * 21.0) * 0.8);

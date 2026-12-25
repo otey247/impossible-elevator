@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mulberry32 } from '../../core/noise.js';
 import { clipShader } from '../common.js';
-import { U, WATER_GLSL, patchUnderwater, animatedDepthMaterial } from './env.js';
+import { U, WATER_GLSL, PRESS_GLSL, patchUnderwater, animatedDepthMaterial } from './env.js';
 
 const TAU = Math.PI * 2;
 
@@ -29,7 +29,7 @@ function fishGeometry({ depth = 0.17, width = 0.42, rings = 6, radial = 6, fork 
 /* ---------------- where each fish of a school is, and which way it faces ---------------- */
 const COMMON = /* glsl */`
   attribute vec4 aA, aB; // aB: scale, phase, random, random
-  uniform float uWiggle, uScale; uniform vec3 uAvoid;
+  uniform float uWiggle, uScale, uFear; uniform vec3 uAvoid;
   varying vec4 vFish; varying float vVar;
   mat3 fishBasis(vec3 F, float roll) {
     vec3 Z = normalize(cross(F, vec3(0.0, 1.0, 0.0))), Y = cross(Z, F);
@@ -69,13 +69,15 @@ const RIVER = /* glsl */`${COMMON}
     place(p, n, P, F, wave * 0.8 * sign(aB.w - 0.3), uTime * uWiggle + aB.y, 1.0);
   }`;
 /** Fish about their business near a home on the reef. aA: home, roaming radius. aC: colour, speed. */
-const HOME = /* glsl */`${COMMON}
+const HOME = /* glsl */`${COMMON}${PRESS_GLSL}
   attribute vec4 aC; varying vec3 vHue;
   void fishXform(inout vec3 p, inout vec3 n) {
     float t = uTime * aC.w + aB.w * 10.0, u = t * 1.7 + aB.w, v = t * 0.6 + aB.w * 2.0;
-    vec3 P = aA.xyz + vec3(sin(t), sin(u) * 0.25, sin(v) * 0.8) * aA.w, F = normalize(vec3(cos(t), 0.4 * cos(u), 0.48 * cos(v)) + vec3(1e-4, 0.0, 0.0));
-    vHue = aC.rgb;
-    place(p, n, P, F, 0.0, uTime * uWiggle * (0.7 + aC.w) + aB.y, 0.8);
+    vec3 P = aA.xyz + vec3(sin(t), sin(u) * 0.25, sin(v) * 0.8) * aA.w * (1.0 - 0.7 * uFear), F = normalize(vec3(cos(t), 0.4 * cos(u), 0.48 * cos(v)) + vec3(1e-4, 0.0, 0.0));
+    float bolt = smoothstep(aB.w * 0.5, aB.w * 0.5 + 0.5, uFear); P.y -= bolt * (0.35 + 1.1 * fract(aB.w * 7.7)); // down between the corals
+    F = normalize(F - vec3(0.0, 2.4 * bolt * (1.0 - bolt), 0.0));
+    p *= standing(P); vHue = aC.rgb;
+    place(p, n, P, F, 0.0, uTime * uWiggle * (0.7 + aC.w) + aB.y, 0.8 + 3.0 * bolt * (1.0 - bolt));
   }`;
 
 /* ---------------- skins: vFish.xy is the point on the fish ---------------- */
@@ -113,23 +115,24 @@ function school(world, geo, count, sizes, fill, pars, uniforms, skin, { metal, r
 
 /** homes: [{ x, y, z, r?, s?, c?, v? }] for the reef fish; the rest swim in two schools. */
 export function buildFish(world, { swirlCenter, streamCenter, homes, quality }) {
-  const avoid = { value: new THREE.Vector3(0, -100, 0) }, rnd = mulberry32(31), dens = quality === 'high' ? 1 : 0.5;
-  const swirl = { uCenter: { value: swirlCenter.clone() }, uRadius: { value: 2.6 }, uHeight: { value: 3.0 }, uSpin: { value: 1.35 }, uScale: { value: 0.27 }, uWiggle: { value: 11 }, uAvoid: avoid };
+  const avoid = { value: new THREE.Vector3(0, -100, 0) }, fear = { value: 0 }, rnd = mulberry32(31), dens = quality === 'high' ? 1 : 0.5;
+  const swirl = { uCenter: { value: swirlCenter.clone() }, uRadius: { value: 2.6 }, uHeight: { value: 3.0 }, uSpin: { value: 1.35 }, uScale: { value: 0.27 }, uWiggle: { value: 11 }, uAvoid: avoid, uFear: fear };
   const small = fishGeometry({ depth: 0.125, width: 0.42, rings: 5 });
   school(world, small, 560 * dens | 0, ['aA', 'aB'], (i, set) => {
     set('aA', Math.sqrt(rnd()), rnd() * TAU, (rnd() + rnd() + rnd()) / 3, 0.9 + rnd() * 0.2); set('aB', 0.8 + rnd() * 0.4, rnd() * TAU, rnd(), rnd());
   }, BALL, swirl, SILVER, { metal: 0.75, rough: 0.3, cast: quality === 'high', glint: 1.6 });
+  const river = { uC: { value: streamCenter.clone() }, uAmp: { value: new THREE.Vector3(24, 1.5, 7) }, uSpeed: { value: 0.07 }, uScale: { value: 0.36 }, uWiggle: { value: 8 }, uAvoid: avoid, uFear: fear };
   school(world, small, 240 * dens | 0, ['aA', 'aB'], (i, set) => {
     const r = Math.sqrt(rnd()) * 1.6, a = rnd() * TAU;
     set('aA', rnd() * 1.5, Math.cos(a) * r * 1.4, Math.sin(a) * r * 0.7, rnd()); set('aB', 0.75 + rnd() * 0.5, rnd() * TAU, rnd(), rnd());
-  }, RIVER, { uC: { value: streamCenter.clone() }, uAmp: { value: new THREE.Vector3(24, 1.5, 7) }, uSpeed: { value: 0.07 }, uScale: { value: 0.36 }, uWiggle: { value: 8 }, uAvoid: avoid }, FUSILIER, { metal: 0.2, rough: 0.42, glint: 0.5 });
+  }, RIVER, river, FUSILIER, { metal: 0.2, rough: 0.42, glint: 0.5 });
   if (quality !== 'high') homes = homes.filter((h, i) => h.k === 0.11 || i % 2);
   const HUES = [[1.0, 0.72, 0.03], [1.0, 0.30, 0.03], [0.05, 0.22, 0.85], [0.92, 0.9, 0.85], [0.85, 0.10, 0.12], [0.45, 0.12, 0.62], [0.03, 0.05, 0.10]];
   school(world, fishGeometry({ depth: 0.23, width: 0.36, rings: 5, radial: 5, fork: 0.2, tail: 0.13 }), homes.length, ['aA', 'aB', 'aC'], (i, set) => {
     const h = homes[i];
     set('aA', h.x, h.y, h.z, h.r ?? 0.4 + rnd() * 1.4); set('aB', h.s ?? 0.7 + rnd() * 0.6, rnd() * TAU, h.k ?? rnd(), rnd()); set('aC', ...(h.c || HUES[Math.floor(rnd() * HUES.length)]), h.v ?? 0.25 + rnd() * 0.35);
-  }, HOME, { uScale: { value: 0.2 }, uWiggle: { value: 7 }, uAvoid: avoid }, REEF, { metal: 0.05, rough: 0.45 });
-  return { avoid, swirl };
+  }, HOME, { uScale: { value: 0.2 }, uWiggle: { value: 7 }, uAvoid: avoid, uFear: fear }, REEF, { metal: 0.05, rough: 0.45 });
+  return { avoid, fear, swirl, river };
 }
 
 /* ---------------- jellyfish: glass bells with a light of their own, in the shade ---------------- */

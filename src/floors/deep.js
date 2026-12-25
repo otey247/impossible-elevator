@@ -13,6 +13,7 @@ import { buildKelp } from './deep/kelp.js';
 import { buildRuins, stoneMaterial } from './deep/ruins.js';
 import { buildFish, jellies } from './deep/fish.js';
 import { buildWhale, buildManta, orientAlong } from './deep/whale.js';
+import { stageVisit } from './deep/visit.js';
 import { bronzeMaterial } from './deep/gate.js';
 import { deepSoundscape } from './deep/sound.js';
 
@@ -24,8 +25,8 @@ const v3 = (x, y, z) => new THREE.Vector3(x, y, z);
 export const load = () => loadDeep();
 
 export function create(ctx) {
-  const { tex, geo } = ctx.assets, quality = ctx.quality || 'high';
-  const build = { tex, geo, quality };
+  const { tex, geo, relief } = ctx.assets, quality = ctx.quality || 'high';
+  const build = { tex, geo, relief, quality };
   let tl = performance.now(); const LOG = params.has('deeplog');
   const T = (label) => { if (LOG) { const n = performance.now(); console.log(`DEEP ${label} ${(n - tl).toFixed(0)}ms`); tl = n; } };
   const world = new World(meta.id, {
@@ -145,7 +146,9 @@ export function create(ctx) {
   world.links = [{ to: '2', anchor: doorAnchor, style: { frameMat: stoneMaterial(tex, { tone: [0.62, 0.56, 0.45], vertexColors: false }), trimMat: gateMats.trimMat } }];
 
   /* ---------------- animation ---------------- */
-  const state = { inWorld: false, whaleSrc: null, lastSeen: -10, lastDoor: 0 };
+  const state = { inWorld: false, whaleSrc: null, lastSeen: -10, lastDoor: 0, fear: 0, lamp: 0, cues: null };
+  const visit = stageVisit(world, { build, sun, fish, state });
+  let lamp = 0, lift = 0; // everything that swims clears out upward while something larger is about
   const drawSize = new THREE.Vector2();
   let clock = 0, frame = 0;
   sun.shadow.autoUpdate = false; sun.shadow.needsUpdate = true;
@@ -160,20 +163,27 @@ export function create(ctx) {
     const el = info.elevator;
     const doorT = el && el.current && el.current.world === world ? el.doorT : 0;
     if (doorT > 0.01 && state.lastDoor <= 0.01 && !info.isCurrent && t - state.lastSeen > 1.0 && !params.has('whale')) whaleState.u = crossU - (WHALE_SPEED * LEAD) / whaleLen;
+    U.uDoorLit.value = doorT;
+    lamp += ((info.isCurrent ? 0.30 + 0.70 * state.lamp : 0) - lamp) * (1 - Math.exp(-dt * 2.5)); // outside, a diver's lamp gives the reef its reds back
+    U.uTorch.value.set(info.camera.position.x, info.camera.position.y + 0.14, info.camera.position.z, lamp);
+    U.uTorchDir.value.set(0, 0, -1).applyQuaternion(info.camera.quaternion);
     state.lastDoor = doorT;
     state.lastSeen = t;
-    whaleState.u += (WHALE_SPEED * dt) / whaleLen;
+    lift += (state.fear - lift) * (1 - Math.exp(-dt * 0.5));
+    whaleState.u += (WHALE_SPEED * (1 + 1.4 * state.fear) * dt) / whaleLen;
     whaleState.wt += dt * 0.9;
     whale.uniforms.uWT.value = whaleState.wt;
     orientAlong(whale.mesh, whalePath, whaleState.u, 0.6, 0.01);
+    whale.mesh.position.y += 11 * lift;
     if (state.whaleSrc) state.whaleSrc.setPosition(whale.mesh.position);
     manta.uniforms.uMT.value = clock * 1.25;
     orientAlong(manta.mesh, mantaPath, (clock * 1.3) / mantaLen + 0.3, 1.2, 0.01);
-    manta.mesh.position.y += Math.sin(clock * 1.25) * 0.08;
+    manta.mesh.position.y += Math.sin(clock * 1.25) * 0.08 + 13 * lift;
     // the bait ball drifts about
-    fish.swirl.uCenter.value.set(-3.2 + Math.sin(t * 0.045) * 2.2, 7.0 + Math.sin(t * 0.07) * 0.5, -19 + Math.cos(t * 0.038) * 1.5);
+    fish.swirl.uCenter.value.set(-3.2 + Math.sin(t * 0.045) * 2.2 - 9 * lift, 7.0 + Math.sin(t * 0.07) * 0.5 - 2.4 * lift, -19 + Math.cos(t * 0.038) * 1.5);
+    fish.swirl.uRadius.value = 2.6 - 1.1 * lift; fish.river.uC.value.y = 9.2 + 9 * lift;
     if (info.isCurrent) fish.avoid.value.copy(info.camera.position); else fish.avoid.value.set(0, 1.6, 1.0);
-    if (ctx.renderer) { ctx.renderer.getDrawingBufferSize(drawSize); snow.mat.uniforms.uScale.value = drawSize.y; for (const b of bubbles) b.material.uniforms.uScale.value = drawSize.y; }
+    if (ctx.renderer) { ctx.renderer.getDrawingBufferSize(drawSize); snow.mat.uniforms.uScale.value = drawSize.y; visit.sand.uniforms.uScale.value = drawSize.y; for (const b of bubbles) b.material.uniforms.uScale.value = drawSize.y; }
   });
 
   /* ---------------- sound ---------------- */

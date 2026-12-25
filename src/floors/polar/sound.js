@@ -7,7 +7,8 @@ import * as THREE from 'three';
  *    ice, and short crackles,
  *  - the frozen ship: groaning timbers and wind keening in the rigging,
  *  - a soft shimmering hum that swells with the aurora (driven by world.userData.aurora),
- *  - the warm doorway: a faint far-away murmur of the library's fire.
+ *  - the warm doorway: a faint far-away murmur of the library's fire,
+ *  - and what she sounds like when she sails (cued by voyage.js through world.userData.cues).
  */
 export function polarSoundscape(audio, bus, world, { ship, door, ridges, aurora }) {
   const ctx = audio.ctx;
@@ -77,7 +78,7 @@ export function polarSoundscape(audio, bus, world, { ship, door, ridges, aurora 
       for (const kk of keen) kk.gain.gain.setTargetAtTime(0.02 + k * 0.09, t, 0.8);
     });
     // groaning timbers: slow stick-slip (sawtooth with jittered pulse train through hull resonances)
-    audio.every(bus, 5, 13, (t) => {
+    const timbers = (dest, t, loud = 0.32) => {
       const dur = 0.7 + R() * 1.6;
       const o = ctx.createOscillator(); o.type = 'sawtooth';
       const f = 38 + R() * 30;
@@ -88,10 +89,43 @@ export function polarSoundscape(audio, bus, world, { ship, door, ridges, aurora 
       const f1 = ctx.createBiquadFilter(); f1.type = 'bandpass'; f1.frequency.value = 280 + R() * 200; f1.Q.value = 5;
       const f2 = ctx.createBiquadFilter(); f2.type = 'bandpass'; f2.frequency.value = 700 + R() * 400; f2.Q.value = 7;
       const out = ctx.createGain();
-      out.gain.setValueAtTime(0, t); out.gain.linearRampToValueAtTime(0.32, t + 0.25); out.gain.setTargetAtTime(0, t + dur * 0.7, 0.2);
-      o.connect(g); g.connect(f1).connect(out); g.connect(f2).connect(out); out.connect(hullSrc.node);
+      out.gain.setValueAtTime(0, t); out.gain.linearRampToValueAtTime(loud, t + 0.25); out.gain.setTargetAtTime(0, t + dur * 0.7, 0.2);
+      o.connect(g); g.connect(f1).connect(out); g.connect(f2).connect(out); out.connect(dest);
       o.start(t); am.start(t); o.stop(t + dur + 1); am.stop(t + dur + 1);
-    });
+    };
+    audio.every(bus, 5, 13, (t) => timbers(hullSrc.node, t));
+
+    /* her voyage: everything on her moves with her */
+    const by = audio.spatial(world, ship.hull, { refDistance: 16, rolloff: 0.7, maxDistance: 400, gain: 1 }), foot = audio.spatial(world, ship.hull, { refDistance: 5, rolloff: 0.8, gain: 1 }), at = new THREE.Vector3();
+    const rush = audio.noiseLoop(by.node, { type: 'pink', filter: 'bandpass', freq: 420, Q: 0.7, gain: 0, lfoRate: 0.21, lfoDepth: 0.4 }), spill = audio.noiseLoop(by.node, { type: 'white', filter: 'bandpass', freq: 2300, Q: 0.5, gain: 0, lfoRate: 0.7, lfoDepth: 0.3 });
+    const thud = (dest, t, gain) => { audio.chirp(dest, { time: t, f0: 82, f1: 28, dur: 0.9, gain }); audio.burst(dest, { time: t, dur: 1.6, freq: 160, Q: 0.7, type: 'lowpass', gain, attack: 0.006, noise: 'brown', sweepTo: 45 }); };
+    const cue = (sound) => (aim) => { if (!audio.muted) sound(audio.now + 0.02, aim); };
+    world.userData.cues = {
+      /** Each frame: where she is, how fast (0..1), how much water still runs off her. */
+      follow: (p, way, water) => {
+        by.setPosition(p); hullSrc.setPosition(p); rigSrc.setPosition(at.copy(p).setY(p.y + 12));
+        const t = ctx.currentTime; rush.gain.gain.setTargetAtTime(0.16 * way, t, 0.4); rush.filter.frequency.setTargetAtTime(260 + 420 * way, t, 0.5); spill.gain.gain.setTargetAtTime(0.09 * water, t, 0.3);
+      },
+      stir: cue((t) => { timbers(by.node, t, 0.3); timbers(by.node, t + 1.1, 0.4); audio.burst(by.node, { time: t, dur: 2.6, freq: 60, Q: 0.8, type: 'lowpass', gain: 0.3, attack: 1.2, noise: 'brown' }); }),
+      crack: cue((t, aim) => { // a rifle shot at her stern, then the split comes ringing down the lead to the visitor's feet
+        audio.burst(by.node, { time: t, dur: 0.16, freq: 2600, Q: 0.5, gain: 1.0, attack: 0.001 }); thud(by.node, t, 0.7); pew(by.node, t + 0.02); pew(by.node, t + 0.09);
+        foot.setPosition(at.set(aim.x, 0, aim.z - 2)); for (let i = 0; i < 26; i++) { const u = i / 26; audio.burst(foot.node, { time: t + 1.5 * u + R() * 0.04, dur: 0.03 + R() * 0.05, freq: 1400 + R() * 4200, Q: 2.2, gain: 0.03 + 0.30 * u ** 3, attack: 0.001 }); }
+        pew(foot.node, t + 1.42); audio.burst(foot.node, { time: t + 1.5, dur: 0.22, freq: 1900, Q: 0.6, gain: 0.55, attack: 0.001 }); thud(foot.node, t + 1.5, 0.35);
+      }),
+      heave: cue((t) => { thud(by.node, t, 0.8); for (let i = 0; i < 4; i++) timbers(by.node, t + 0.2 + i * 0.75, 0.6); for (let i = 0; i < 5; i++) crackle(by.node, t + 0.3 + i * 0.5); audio.burst(by.node, { time: t, dur: 4.5, freq: 110, Q: 0.7, type: 'lowpass', gain: 0.7, attack: 0.7, noise: 'brown', sweepTo: 55 }); }),
+      free: cue((t) => { thud(by.node, t, 1.0); thud(by.node, t + 0.35, 0.6); audio.burst(by.node, { time: t, dur: 6, freq: 700, Q: 0.4, type: 'lowpass', gain: 0.6, attack: 0.25, noise: 'pink', sweepTo: 260 }); for (let i = 0; i < 9; i++) { const d = t + 0.6 + i * 0.9 + R() * 0.5; audio.burst(by.node, { time: d, dur: 0.7, freq: 500 + R() * 500, Q: 0.6, gain: 0.25, noise: 'pink', sweepTo: 160 }); crackle(by.node, d); } timbers(by.node, t + 1.5, 0.5); }),
+      sails: cue((t) => { for (const d of [0, 0.55, 1.3]) { audio.burst(by.node, { time: t + d, dur: 0.5, freq: 260, Q: 0.8, type: 'lowpass', gain: 0.65, attack: 0.03, noise: 'brown', sweepTo: 110 }); for (let i = 0; i < 5; i++) audio.burst(by.node, { time: t + d + 0.1 + i * 0.09, dur: 0.07, freq: 900 + R() * 500, Q: 0.8, gain: 0.10, noise: 'pink' }); } }),
+      choir: cue((t) => { // the aurora takes her up: open fifths swelling for half a minute
+        const out = ctx.createGain(), lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(500, t); lp.frequency.linearRampToValueAtTime(2600, t + 13); lp.frequency.linearRampToValueAtTime(600, t + 30);
+        out.gain.setValueAtTime(0, t); out.gain.linearRampToValueAtTime(0.075, t + 12); out.gain.linearRampToValueAtTime(0.05, t + 20); out.gain.linearRampToValueAtTime(0, t + 31); lp.connect(out).connect(bed);
+        for (const [f, a, from] of [[98, 0.6, 0], [146.8, 0.5, 0], [196, 0.5, 2], [293.7, 0.4, 5], [440, 0.22, 8], [493.9, 0.16, 11], [587.3, 0.14, 11]]) for (const d of [-7, 5]) {
+          const o = ctx.createOscillator(), g = ctx.createGain(); o.type = 'triangle'; o.frequency.value = f; o.detune.value = d; audio.lfo(o.detune, 4.2 + R(), 5); g.gain.setValueAtTime(0, t + from); g.gain.linearRampToValueAtTime(a * 0.5, t + from + 5); o.connect(g).connect(lp); o.start(t + from); o.stop(t + 31.5);
+        }
+      }),
+      bell: cue((t) => { for (const d of [0, 0.62]) audio.bell(by.node, { time: t + d, freq: 610, dur: 4.5, gain: 0.30, partials: [[0.5, 0.4], [1, 1], [1.19, 0.5], [1.51, 0.35], [2.02, 0.4], [2.74, 0.15]] }); }),
+      pass: cue((t) => { timbers(by.node, t, 0.6); timbers(by.node, t + 1.4, 0.7); audio.burst(by.node, { time: t, dur: 6, freq: 95, Q: 0.7, type: 'lowpass', gain: 0.7, attack: 2, noise: 'brown', sweepTo: 60 }); }),
+      land: cue((t) => { audio.burst(by.node, { time: t, dur: 3.5, freq: 900, Q: 0.4, type: 'lowpass', gain: 0.5, attack: 0.9, noise: 'pink', sweepTo: 240 }); thud(by.node, t + 1.4, 0.8); timbers(by.node, t + 1.6, 0.5); timbers(by.node, t + 3, 0.35); for (let i = 0; i < 4; i++) crackle(by.node, t + 2 + i * 0.7); }),
+    };
   }
 
   /* ---------------- aurora hum ---------------- */

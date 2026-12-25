@@ -63,9 +63,43 @@ export function diamondDust(env, { count, box = 22 }) {
   return m;
 }
 
-/** Haze for the volume pass: a thin cold layer on the ice, drifting, lit by moon, sky and lamps. */
-export function polarHaze(env, lamps) {
-  const L = lamps.map(({ p, s }) => `glow += ${s.toFixed(2)} / (0.35 + dot(p - vec3(${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)}), p - vec3(${p.x.toFixed(2)}, ${p.y.toFixed(2)}, ${p.z.toFixed(2)})));`).join('\n');
+/** Breath: at forty below it hangs in front of the face, drifts off and sinks. */
+export function breath(env) {
+  const EACH = 6, N = EACH * 2, p = new Float32Array(N * 4), v = new Float32Array(N * 4), fwd = new THREE.Vector3(), at = new THREE.Vector3(); for (let i = 0; i < N; i++) p[i * 4 + 3] = -99;
+  const g = new THREE.InstancedBufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, -1, 1, 0, 1, 1, 0], 3)); g.setIndex([0, 1, 2, 2, 1, 3]); g.instanceCount = N;
+  g.setAttribute('aP', new THREE.InstancedBufferAttribute(p, 4)); g.setAttribute('aV', new THREE.InstancedBufferAttribute(v, 4));
+  const m = new THREE.Mesh(g, clipShader({
+    uniforms: { ...env.U }, transparent: true, depthWrite: false, fog: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+    vertexShader: /* glsl */`
+      attribute vec4 aP, aV; uniform float uTime; varying vec2 vC; varying vec3 vI; varying vec3 vW; // aP: mouth, second; aV: the way it went, seed
+      void main(){
+        float age = uTime - aP.w, u = age / 3.4; vC = position.xy; vI = vec3(u, aV.w, 0.0); if (u < 0.0 || u > 1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
+        float gone = 1.0 - exp(-age * 2.6), s = 0.035 + 0.20 * gone + 0.07 * age; vW = aP.xyz + aV.xyz * gone * (0.35 + 0.35 * aV.w) + vec3(0.05 * age, 0.05 * gone - 0.012 * age * age, 0.035 * age);
+        vec4 mvPosition = viewMatrix * vec4(vW, 1.0); mvPosition.xy += position.xy * s; vI.z = smoothstep(0.12, 0.45, -mvPosition.z);
+        // @clip
+        gl_Position = projectionMatrix * mvPosition; }`,
+    fragmentShader: /* glsl */`
+      varying vec2 vC; varying vec3 vI; varying vec3 vW;
+      ${env.GLSL}
+      void main(){
+        vec2 q = vC * 1.2 + vI.y * 29.0; q += (vec2(pN2(q * 1.3 + uTime * 0.3), pN2(q * 1.3 + 9.0 - uTime * 0.2)) - 0.5) * 1.1; float f = pN2(q * 1.7) * 0.55 + pN2(q * 4.1) * 0.3 + pN2(q * 9.0) * 0.15, u = vI.x;
+        float a = smoothstep(1.0, 0.0, length(vC) + (f - 0.5) * 0.7) * smoothstep(0.15 + 0.35 * u, 0.85, f + 0.2) * smoothstep(0.0, 0.10, u) * pow(1.0 - u, 1.6) * vI.z * 0.13;
+        float c = max(dot(normalize(vW - cameraPosition), uMoonDir), 0.0); vec3 dd = vW - uDoorPos;
+        gl_FragColor = vec4((uMoonCol * (0.09 + 0.4 * c * c * c) + uSkyCol + (uAurCol * uAur + vec3(0.004, 0.05, 0.024) * uShine) * 1.3 + uDoorCol * 0.5 / (1.0 + dot(dd, dd))) * a, a); }`,
+  }));
+  m.frustumCulled = false; m.renderOrder = 15; m.name = 'breath';
+  let next = 2.5, slot = 0;
+  const update = (dt, t, { isCurrent, camera }) => {
+    if (!isCurrent || (next -= dt) > 0) return;
+    next = 4.2 + 1.4 * Math.random(); camera.getWorldDirection(fwd); at.copy(camera.position).addScaledVector(fwd, 0.16); at.y -= 0.14;
+    for (let i = 0; i < EACH; i++) { const k = slot * EACH + i; p.set([at.x, at.y, at.z, t + i * 0.13], k * 4); v.set([fwd.x + (Math.random() - 0.5) * 0.3, fwd.y * 0.6 - 0.22 + (Math.random() - 0.5) * 0.2, fwd.z + (Math.random() - 0.5) * 0.3, Math.random()], k * 4); }
+    slot = 1 - slot; g.attributes.aP.needsUpdate = g.attributes.aV.needsUpdate = true;
+  };
+  return { mesh: m, update };
+}
+
+/** Haze for the volume pass: a thin cold layer on the ice, drifting, lit by moon, sky and lamps: hers, wherever she is, and the one by the gangway. */
+export function polarHaze(env, camp) {
   return {
     far: 130, steps: 22, light: env.moon, uniforms: { ...env.U },
     glsl: /* glsl */`${env.GLSL.replaceAll('cameraPosition', 'uView[3].xyz')}
@@ -76,8 +110,10 @@ export function polarHaze(env, lamps) {
         float c = max(dot(rd, uMoonDir), 0.0), phase = 0.05 + 0.10 * pow(c, 3.0) + 0.55 * pow(c, 24.0);
         vec3 s = uMoonCol * vec3(0.62, 0.82, 1.0) * phase * sunVisible(p) + uSkyCol * 0.8 + uAurCol * uAur * 0.7;
         float glow = 0.0;
-        ${L}
+        vec3 a = p - uLampA, b = p - uLampB, c_ = p - vec3(${camp.p.toArray().map((v) => v.toFixed(2)).join(', ')}), h = p - uHull.xyz - vec3(0.0, 9.0, 0.0);
+        glow = (2.4 / (0.35 + dot(a, a)) + uAway * 1.6 / (0.6 + dot(b, b)) + ${camp.s.toFixed(2)} / (0.35 + dot(c_, c_))) * uLampK;
         vec3 dd = p - uDoorPos; vec3 warm = uLampCol * 0.055 * glow + uDoorCol * 0.6 / (0.8 + dot(dd, dd));
+        s += vec3(0.05, 0.95, 0.45) * uShine * 26.0 / (40.0 + dot(h, h));
         return vec4(s * dens + warm * (dens + 0.004), dens);
       }`,
   };
