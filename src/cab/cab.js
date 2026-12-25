@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { woodTextures, brushedTextures, terrazzoTextures, labelTexture, placardTexture, DotMatrix, canvas, toTexture, FONT_DISPLAY, FONT_MONO } from './textures.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { labelTexture, DotMatrix, canvas, toTexture, FONT_DISPLAY } from './textures.js';
 import { mulberry32 } from '../core/noise.js';
+import { createCarLight, receiveCarLight } from './carlight.js';
+import { traceUniforms } from './traces.glsl.js';
+import { Shaft, WINDOW } from './shaft.js';
+import { finish, floorFinish, finishTextures, scaled, terrazzo, pressFingers, LEAF, METAL } from './finish.js';
+import { certificate, castPlate, diffuser, downlight, panelGlass, scratchedPane } from './plates.js';
 
 // Cab dimensions (metres). Door plane is z = 0, interior extends to +z.
 export const CAB = {
@@ -10,6 +16,7 @@ export const CAB = {
   doorW: 0.9, doorH: 2.1,
 };
 CAB.halfW = CAB.W / 2;
+const REVEAL = 0.13; // brightness of the gaps between the panels
 
 export const BUTTON_LAYOUT = [
   ['44', '21'],
@@ -21,15 +28,52 @@ export const BUTTON_LAYOUT = [
   ['ALARM', 'PHONE'],
 ];
 
+/** Texture coordinates in metres on the plane each face lies in, measured from the part's parent: wear and grain keep their size and place. */
+function metric(g, x = 0, y = 0, z = 0) {
+  const at = g.attributes.position, n = g.attributes.normal, uv = g.attributes.uv;
+  for (let i = 0; i < at.count; i++) {
+    const px = at.getX(i) + x, py = at.getY(i) + y, pz = at.getZ(i) + z, ax = Math.abs(n.getX(i)), ay = Math.abs(n.getY(i)), az = Math.abs(n.getZ(i));
+    if (az >= ax && az >= ay) uv.setXY(i, px, py); else if (ax >= ay) uv.setXY(i, pz, py); else uv.setXY(i, px, pz);
+  }
+  return g;
+}
+
 function box(parent, w, h, d, mat, x, y, z, opts = {}) {
   const g = opts.round ? new RoundedBoxGeometry(w, h, d, 2, opts.round) : new THREE.BoxGeometry(w, h, d);
-  const m = new THREE.Mesh(g, mat);
+  const m = new THREE.Mesh(metric(g, x, y, z), mat);
   m.position.set(x, y, z);
   m.castShadow = opts.cast ?? false;
   m.receiveShadow = opts.receive ?? true;
   if (opts.name) m.name = opts.name;
   parent.add(m);
   return m;
+}
+
+/** Everything in a group that never moves apart, as one mesh per material. */
+function fuse(group, keep = []) {
+  const kinds = new Map();
+  for (const o of [...group.children]) {
+    if (!o.isMesh || o.isInstancedMesh || o.name || o.children.length || keep.includes(o) || o.material.transparent) continue;
+    o.updateMatrix();
+    const g = (o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone()).applyMatrix4(o.matrix), key = `${o.material.uuid}|${o.castShadow}`;
+    for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
+    g.clearGroups();
+    if (!kinds.has(key)) kinds.set(key, { mat: o.material, cast: o.castShadow, all: [] });
+    kinds.get(key).all.push(g); o.removeFromParent();
+  }
+  for (const { mat, cast, all } of kinds.values()) {
+    const m = new THREE.Mesh(mergeGeometries(all), mat);
+    m.castShadow = cast; m.receiveShadow = true; group.add(m);
+  }
+}
+
+/** Outline of a rectangle with rounded corners, for shapes and the holes in them. */
+function rounded(path, x0, y0, x1, y1, r) {
+  path.moveTo(x0 + r, y0); path.lineTo(x1 - r, y0); path.absarc(x1 - r, y0 + r, r, -Math.PI / 2, 0, false);
+  path.lineTo(x1, y1 - r); path.absarc(x1 - r, y1 - r, r, 0, Math.PI / 2, false);
+  path.lineTo(x0 + r, y1); path.absarc(x0 + r, y1 - r, r, Math.PI / 2, Math.PI, false);
+  path.lineTo(x0, y0 + r); path.absarc(x0 + r, y0 + r, r, Math.PI, Math.PI * 1.5, false);
+  return path;
 }
 
 /** Pivot group: children are expressed relative to a hinge line. */
@@ -40,44 +84,64 @@ function hinge(parent, x, y, z) {
   return g;
 }
 
-export function buildCab({ decay = 0, seed = 1 } = {}) {
+export function buildCab({ seed = 1 } = {}) {
   const rand = mulberry32(seed + 77);
   const { W, D, H, wall, front, doorW, doorH, halfW } = CAB;
   const root = new THREE.Group();
-  root.name = decay > 0 ? 'cab-decayed' : 'cab';
+  root.name = 'cab';
 
   /* ---------- materials ---------- */
-  const wood = woodTextures({ decay, seed: seed + 1 });
-  const woodMat = new THREE.MeshPhysicalMaterial({
-    map: wood.map, roughnessMap: wood.roughnessMap, normalMap: wood.normalMap,
-    normalScale: new THREE.Vector2(0.4, 0.4), roughness: 1, clearcoat: decay > 0 ? 0.05 : 0.55, clearcoatRoughness: 0.25,
-  });
+  const { metal, fibre, wood } = finishTextures, grain = scaled(metal, 1 / METAL, 1 / METAL), fine = [LEAF.w * 2 / 0.22, LEAF.h / 0.5];
+  const metalOf = (color, roughness, kind, opts = {}) => finish(new THREE.MeshPhysicalMaterial({ color, map: grain, roughnessMap: grain, metalness: 1, roughness, ...opts }), kind);
+  const woodMat = finish(new THREE.MeshPhysicalMaterial({
+    color: 0xd6dadf, map: wood, roughnessMap: scaled(metal, ...fine), normalMap: scaled(fibre, ...fine),
+    normalScale: new THREE.Vector2(0.22, 0.22), roughness: 0.56, clearcoat: 0.55, clearcoatRoughness: 0.2,
+  }), 'wood');
   // satin graphite-bronze steel for the door wall; bright steel for rails and bezels
-  const steelT = brushedTextures({ decay, tone: decay > 0 ? [118, 112, 104] : [186, 174, 158], seed: seed + 2 });
-  const steelMat = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff, map: steelT.map, roughnessMap: steelT.roughnessMap, metalness: 1, roughness: 1.55,
-    anisotropy: decay > 0 ? 0 : 0.35, anisotropyRotation: Math.PI / 2,
-  });
-  const railT = brushedTextures({ decay, tone: [210, 210, 214], seed: seed + 5 });
-  const railMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, map: railT.map, roughnessMap: railT.roughnessMap, metalness: 1, roughness: 1.2 });
-  const brassT = brushedTextures({ decay, tone: [214, 172, 112], seed: seed + 3 });
-  const brassMat = new THREE.MeshPhysicalMaterial({
-    color: 0xffffff, map: brassT.map, roughnessMap: brassT.roughnessMap, metalness: 1, roughness: 0.9,
-  });
+  const steelMat = metalOf(0xbdb1a0, 0.47, 'front', { anisotropy: 0.35, anisotropyRotation: Math.PI / 2 });
+  // the leaves and the header hang right under the lamps: a darker finish keeps them from glaring beside the windows
+  const doorMat = metalOf(0x9b938a, 0.42, 'front', { anisotropy: 0.35, anisotropyRotation: Math.PI / 2 });
+  const railMat = metalOf(0xd2d2d6, 0.32, 'rail');
+  const brassMat = metalOf(0xd8ae72, 0.25, 'brass');
+  const kickMat = metalOf(0xb2a48e, 0.5, 'kick');
   const darkMetal = new THREE.MeshStandardMaterial({ color: 0x1a1a1c, metalness: 0.6, roughness: 0.45 });
   const blackMat = new THREE.MeshStandardMaterial({ color: 0x0b0b0c, metalness: 0.2, roughness: 0.6 });
-  const shellMat = new THREE.MeshStandardMaterial({ color: decay > 0 ? 0x3a352e : 0x2c2e31, metalness: 0.7, roughness: 0.55 });
-  const terr = terrazzoTextures({ decay, seed: seed + 4 });
+  const shellMat = new THREE.MeshStandardMaterial({ color: 0x2c2e31, metalness: 0.7, roughness: 0.55 });
+  const terr = terrazzo(), traces = traceUniforms();
   terr.map.repeat.set(1.2, 1.4); terr.roughnessMap.repeat.set(1.2, 1.4);
-  const floorMat = new THREE.MeshPhysicalMaterial({ map: terr.map, roughnessMap: terr.roughnessMap, roughness: 1, clearcoat: decay > 0 ? 0 : 0.35, clearcoatRoughness: 0.3 });
-  const ceilingMat = new THREE.MeshStandardMaterial(decay > 0 ? { color: 0x25221e, roughness: 0.85, metalness: 0.1 } : { color: 0x8a7660, roughness: 0.32, metalness: 1 });
-  // warm light in the gaps between the veneer panels (just brass, once the lamps have died)
-  const revealMat = decay > 0 ? brassMat : new THREE.MeshStandardMaterial({ color: 0x000000, emissive: new THREE.Color(1.0, 0.66, 0.36), emissiveIntensity: 1.7, roughness: 1 });
-  const mirrorMat = new THREE.MeshPhysicalMaterial({ color: decay > 0 ? 0x4a4038 : 0x9a8670, metalness: 1, roughness: decay > 0 ? 0.42 : 0.07 });
-  const diffuserMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: new THREE.Color(1.0, 0.86, 0.68), emissiveIntensity: decay > 0 ? 0.0 : 2.4, roughness: 1 });
-  const downlightMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: new THREE.Color(1.0, 0.85, 0.65), emissiveIntensity: decay > 0 ? 0 : 6, roughness: 1 });
+  const floorMat = finish(new THREE.MeshPhysicalMaterial({ map: terr.map, roughnessMap: terr.roughnessMap, roughness: 1, clearcoat: 0.4, clearcoatRoughness: 0.2 }), floorFinish(traces));
+  const ceilingMat = metalOf(0x8a7660, 0.36, 'ceiling');
+  // a little warm light in the gaps between the veneer panels
+  const revealMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: new THREE.Color(1.0, 0.60, 0.28), emissiveIntensity: REVEAL, roughness: 1 });
+  const mirrorMat = new THREE.MeshPhysicalMaterial({ color: 0x9a8670, metalness: 1, roughness: 0.07 });
+  const diffuserMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: new THREE.Color(1.0, 0.86, 0.68), emissiveMap: diffuser(), emissiveIntensity: 1.9, roughness: 1 });
+  const downlightMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: new THREE.Color(1.0, 0.85, 0.65), emissiveMap: downlight(), emissiveIntensity: 6, roughness: 1 });
 
-  const mats = { woodMat, steelMat, railMat, brassMat, darkMetal, blackMat, shellMat, floorMat, ceilingMat, mirrorMat, diffuserMat, downlightMat, revealMat };
+  const mats = { woodMat, steelMat, doorMat, railMat, brassMat, kickMat, darkMetal, blackMat, shellMat, floorMat, ceilingMat, mirrorMat, diffuserMat, downlightMat, revealMat };
+
+  /** A slotted screw, turned to wherever the fitter stopped. dir: the way its head looks. */
+  const screwGeo = new THREE.SphereGeometry(0.0062, 10, 4, 0, Math.PI * 2, 0, Math.PI / 2).scale(1, 0.42, 1), slotGeo = new THREE.BoxGeometry(0.0098, 0.0008, 0.0014);
+  const _q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+  const screw = (parent, x, y, z, dir, mat = brassMat, size = 1) => {
+    _q.setFromUnitVectors(up, dir);
+    for (const [geo, m, lift, turn] of [[screwGeo, mat, 0, 0], [slotGeo, blackMat, 0.0024, rand() * 3.14]]) {
+      const o = new THREE.Mesh(geo, m); o.quaternion.copy(_q).multiply(new THREE.Quaternion().setFromAxisAngle(up, turn)); o.scale.setScalar(size);
+      o.position.set(x, y, z).addScaledVector(dir, lift * size); parent.add(o);
+    }
+  };
+  /** A sheet of veneer: which leaf of the log it is, whether it is turned over, and how far up the log it was cut. No two hang quite true. */
+  const veneer = (parent, along, [tall, wide], x, y, z, leaf, flip, cut) => {
+    const thick = 0.018, side = along === 'z', g = new RoundedBoxGeometry(side ? thick : wide, tall, side ? wide : thick, 2, 0.0035);
+    const at = g.attributes.position, uv = g.attributes.uv;
+    for (let i = 0; i < at.count; i++) { const t = (side ? at.getZ(i) : at.getX(i)) / LEAF.w + 0.5; uv.setXY(i, (leaf + (flip ? 1 - t : t)) / 2, (at.getY(i) + cut) / LEAF.h); }
+    const m = new THREE.Mesh(g, woodMat); m.position.set(x, y, z); m.receiveShadow = true;
+    const off = () => (rand() - 0.5) * 0.0042; if (side) m.rotation.set(0, off(), off()); else m.rotation.set(off(), off(), 0);
+    parent.add(m); return m;
+  };
+
+  /* ---------- the shaft outside, and the light that comes in from it ---------- */
+  const carLight = createCarLight(), shaft = new Shaft(carLight);
+  const glassLevel = { value: 1 }; // how bright the car is, for the haze on the mirror
 
   /* ---------- floor (static) ---------- */
   const floor = new THREE.Group();
@@ -99,10 +163,27 @@ export function buildCab({ decay = 0, seed = 1 } = {}) {
   floor.add(sill);
   box(sill, doorW + 0.04, 0.012, front, steelMat, 0, 0.006 - 0.004, front / 2);
   for (let i = 0; i < 3; i++) box(sill, doorW + 0.04, 0.004, 0.006, darkMetal, 0, 0.0085, 0.025 + i * 0.03);
+  for (const x of [-0.41, -0.14, 0.14, 0.41]) screw(sill, x, 0.0078, 0.1, up, railMat, 0.8);
+  fuse(sill); fuse(floor);
 
   /* ---------- walls (hinged for the unfold) ---------- */
   const walls = {};
   const innerH = H;
+
+  /** A length of handrail, its ends closed and rounded. Texture coordinates in metres. */
+  const railTube = (len) => {
+    const r = 0.018, pts = [[0, -len / 2], [r * 0.7, -len / 2], [r * 0.95, -len / 2 + 0.003], [r, -len / 2 + 0.008], [r, len / 2 - 0.008], [r * 0.95, len / 2 - 0.003], [r * 0.7, len / 2], [0, len / 2]].map(([x, y]) => new THREE.Vector2(x, y));
+    const g = new THREE.LatheGeometry(pts, 24), uv = g.attributes.uv; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 0.113, g.attributes.position.getY(i));
+    return g;
+  };
+  /** What holds the rail: a flange with three screws, and a short arm. */
+  const bracket = (parent, x, y, z, dir) => {
+    const turn = new THREE.Quaternion().setFromUnitVectors(up, dir);
+    for (const [r0, r1, len, from] of [[0.026, 0.024, 0.005, 0], [0.009, 0.009, 0.056, 0.004]]) {
+      const o = new THREE.Mesh(new THREE.CylinderGeometry(r1, r0, len, 24), railMat); o.quaternion.copy(turn); o.position.set(x, y, z).addScaledVector(dir, from + len / 2); parent.add(o);
+    }
+    for (let i = 0; i < 3; i++) { const v = new THREE.Vector3(Math.cos(i * 2.094 + 0.5) * 0.017, 0.005, Math.sin(i * 2.094 + 0.5) * 0.017).applyQuaternion(turn); screw(parent, x + v.x, y + v.y, z + v.z, dir, railMat, 0.6); }
+  };
 
   // Helper that lays out the wood panels of a side wall in local coords where the wall's
   // interior face is +X, hinge at the bottom outer edge.
@@ -116,31 +197,26 @@ export function buildCab({ decay = 0, seed = 1 } = {}) {
     box(g, wall, innerH, D, shellMat, -sign * wall / 2, innerH / 2, D / 2);
     // exterior ribs
     for (let i = 0; i < 4; i++) box(g, 0.03, innerH - 0.1, 0.06, darkMetal, sign * 0.012, innerH / 2, 0.3 + i * 0.55);
-    // wood panels with brass reveals
-    const panelZ0 = front + 0.02, panelZ1 = D - 0.02, n = 3;
+    // three leaves of veneer from one log, opened like a book, with a lit gap between them
+    const panelZ0 = front + 0.02, panelZ1 = D - 0.02, n = 3, into = new THREE.Vector3(-sign, 0, 0);
     const pw = (panelZ1 - panelZ0) / n;
     for (let i = 0; i < n; i++) {
-      const zc = panelZ0 + pw * (i + 0.5);
-      const p = box(g, 0.018, innerH - 0.28, pw - 0.012, woodMat, fx - sign * 0.009, 0.14 + (innerH - 0.28) / 2 + 0.02, zc);
-      p.castShadow = false;
-      // reveal (shadow gap) behind
-      box(g, 0.004, innerH - 0.28, 0.012, revealMat, fx - sign * 0.004, 0.16 + (innerH - 0.28) / 2, panelZ0 + pw * i);
+      veneer(g, 'z', [innerH - 0.28, pw - 0.012], fx - sign * 0.009, 0.14 + (innerH - 0.28) / 2 + 0.02, panelZ0 + pw * (i + 0.5), sign < 0 ? [0, 0, 1][i] : [1, 1, 0][i], i % 2 === (sign < 0 ? 1 : 0), 1.1 + i * 0.013 + (sign < 0 ? 0 : 0.9));
+      if (i) box(g, 0.004, innerH - 0.28, 0.012, revealMat, fx - sign * 0.004, 0.16 + (innerH - 0.28) / 2, panelZ0 + pw * i);
     }
-    // skirting (black) and crown (brass)
-    box(g, 0.02, 0.14, D - front, blackMat, fx - sign * 0.01, 0.07, front + (D - front) / 2);
-    box(g, 0.02, 0.05, D - front, brassMat, fx - sign * 0.01, innerH - 0.12, front + (D - front) / 2);
+    // the plate at foot height, and the crown
+    box(g, 0.006, 0.146, D - front, kickMat, fx - sign * 0.017, 0.075, front + (D - front) / 2, { round: 0.0018 });
+    box(g, 0.014, 0.14, D - front, blackMat, fx - sign * 0.007, 0.07, front + (D - front) / 2);
+    for (let i = 0; i < 5; i++) for (const y of [0.022, 0.128]) screw(g, fx - sign * 0.020, y, front + 0.05 + i * (D - front - 0.1) / 4, into);
+    box(g, 0.02, 0.05, D - front, brassMat, fx - sign * 0.01, innerH - 0.12, front + (D - front) / 2, { round: 0.004 });
     // handrail
-    const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, D - front - 0.36, 24), railMat);
+    const rail = new THREE.Mesh(railTube(D - front - 0.36), railMat);
     rail.rotation.x = Math.PI / 2;
     rail.position.set(fx - sign * 0.075, 0.92, front + (D - front) / 2 + 0.05);
     rail.castShadow = true;
     g.add(rail);
-    for (const z of [front + 0.28, D - 0.14]) {
-      const b = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.075, 12), railMat);
-      b.rotation.z = Math.PI / 2;
-      b.position.set(fx - sign * 0.038, 0.92, z);
-      g.add(b);
-    }
+    for (const z of [front + 0.28, D - 0.14]) bracket(g, fx - sign * 0.018, 0.92, z, into);
+    fuse(g);
     return hg;
   }
   walls.left = sideWall(-1);
@@ -154,62 +230,40 @@ export function buildCab({ decay = 0, seed = 1 } = {}) {
     const fz = -wall; // interior face z (local)
     box(g, W + wall * 2, innerH, wall, shellMat, 0, innerH / 2, -wall / 2);
     for (let i = 0; i < 4; i++) box(g, 0.06, innerH - 0.1, 0.03, darkMetal, -0.7 + i * 0.47, innerH / 2, 0.012);
-    // lower wood
-    box(g, W - 0.04, 0.78, 0.018, woodMat, 0, 0.14 + 0.39 + 0.02, fz - 0.009);
-    box(g, W, 0.14, 0.02, blackMat, 0, 0.07, fz - 0.01);
+    // lower wood, three narrower leaves
+    const into = new THREE.Vector3(0, 0, -1), bw = (W - 0.04) / 3;
+    for (let i = 0; i < 3; i++) {
+      veneer(g, 'x', [0.78, bw - 0.012], (i - 1) * bw, 0.14 + 0.39 + 0.02, fz - 0.009, [1, 1, 0][i], i === 1, [0.45, 0.47, 1.62][i]);
+      if (i) box(g, 0.012, 0.78, 0.004, revealMat, (i - 1.5) * bw, 0.55, fz - 0.004);
+    }
+    box(g, W, 0.146, 0.006, kickMat, 0, 0.075, fz - 0.017, { round: 0.0018 });
+    box(g, W, 0.14, 0.014, blackMat, 0, 0.07, fz - 0.007);
+    for (let i = 0; i < 5; i++) for (const y of [0.022, 0.128]) screw(g, -0.89 + i * 0.445, y, fz - 0.020, into);
     // mirror upper with brass frame
     const mH = innerH - 0.12 - 0.97 - 0.06, mY = 0.97 + mH / 2 + 0.02;
     const mirror = box(g, W - 0.16, mH, 0.01, mirrorMat, 0, mY, fz - 0.012);
     mirror.name = 'mirror';
     mirror.userData.size = [W - 0.16, mH];
-    if (decay === 0) {
-      // smoked-bronze tint laid over the live reflection (the mirror itself is a portal, see main.js)
-      const tint = new THREE.Mesh(new THREE.PlaneGeometry(W - 0.16, mH), new THREE.MeshBasicMaterial({ color: 0x3a2c1c, transparent: true, opacity: 0.24, depthWrite: false }));
-      tint.position.set(0, mY, fz - 0.0195);
-      tint.rotation.y = Math.PI;
-      tint.name = 'mirror-tint';
-      g.add(tint);
-    }
-    box(g, W - 0.12, 0.02, 0.022, brassMat, 0, mY + mH / 2 + 0.01, fz - 0.011);
-    box(g, W - 0.12, 0.02, 0.022, brassMat, 0, mY - mH / 2 - 0.01, fz - 0.011);
-    box(g, 0.02, mH + 0.04, 0.022, brassMat, -(W - 0.14) / 2, mY, fz - 0.011);
-    box(g, 0.02, mH + 0.04, 0.022, brassMat, (W - 0.14) / 2, mY, fz - 0.011);
-    box(g, W, 0.05, 0.02, brassMat, 0, innerH - 0.12, fz - 0.01);
+    // smoked-bronze tint laid over the live reflection (the mirror itself is a portal, see main.js)
+    const tint = new THREE.Mesh(new THREE.PlaneGeometry(W - 0.16, mH), smokedGlass(W - 0.16, mH, glassLevel));
+    tint.position.set(0, mY, fz - 0.0195);
+    tint.rotation.y = Math.PI;
+    tint.name = 'mirror-tint';
+    g.add(tint);
+    box(g, W - 0.12, 0.02, 0.022, brassMat, 0, mY + mH / 2 + 0.01, fz - 0.011, { round: 0.004 });
+    box(g, W - 0.12, 0.02, 0.022, brassMat, 0, mY - mH / 2 - 0.01, fz - 0.011, { round: 0.004 });
+    box(g, 0.02, mH + 0.04, 0.022, brassMat, -(W - 0.14) / 2, mY, fz - 0.011, { round: 0.004 });
+    box(g, 0.02, mH + 0.04, 0.022, brassMat, (W - 0.14) / 2, mY, fz - 0.011, { round: 0.004 });
+    box(g, W, 0.05, 0.02, brassMat, 0, innerH - 0.12, fz - 0.01, { round: 0.004 });
     // handrail
-    const rail = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, W - 0.36, 24), railMat);
+    const rail = new THREE.Mesh(railTube(W - 0.36), railMat);
     rail.rotation.z = Math.PI / 2;
     rail.position.set(0, 0.92, fz - 0.075);
     rail.castShadow = true;
     g.add(rail);
-    for (const x of [-(W / 2 - 0.22), W / 2 - 0.22]) {
-      const b = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 0.075, 12), railMat);
-      b.rotation.x = Math.PI / 2;
-      b.position.set(x, 0.92, fz - 0.038);
-      g.add(b);
-    }
-    if (decay > 0) {
-      // graffiti + crack overlay on the mirror
-      const c = canvas(1024, 512), ctx = c.getContext('2d');
-      ctx.strokeStyle = 'rgba(230,230,230,0.55)'; ctx.lineWidth = 2;
-      const cx = 640, cy = 210;
-      for (let i = 0; i < 14; i++) {
-        let x = cx, y = cy; const a = (i / 14) * Math.PI * 2 + rand() * 0.3;
-        ctx.beginPath(); ctx.moveTo(x, y);
-        for (let k = 0; k < 6; k++) { x += Math.cos(a + (rand() - 0.5) * 0.6) * (30 + rand() * 50); y += Math.sin(a + (rand() - 0.5) * 0.6) * (20 + rand() * 40); ctx.lineTo(x, y); }
-        ctx.stroke();
-      }
-      ctx.fillStyle = 'rgba(180,30,24,0.82)';
-      ctx.font = `700 92px ${FONT_DISPLAY}`;
-      ctx.save(); ctx.translate(120, 360); ctx.rotate(-0.08);
-      ctx.fillText('WHICH FLOOR', 0, 0);
-      ctx.font = `700 64px ${FONT_DISPLAY}`;
-      ctx.fillText('IS THE REAL ONE?', 20, 86);
-      ctx.restore();
-      const overlay = new THREE.Mesh(new THREE.PlaneGeometry(W - 0.16, mH), new THREE.MeshBasicMaterial({ map: toTexture(c), transparent: true, depthWrite: false }));
-      overlay.rotation.y = Math.PI;
-      overlay.position.set(0, mY, fz - 0.019);
-      g.add(overlay);
-    }
+    for (const x of [-(W / 2 - 0.22), W / 2 - 0.22]) bracket(g, x, 0.92, fz - 0.018, into);
+    for (const sx of [-1, 1]) for (const y of [mY - mH / 2 - 0.01, mY, mY + mH / 2 + 0.01]) screw(g, sx * (W - 0.14) / 2, y, fz - 0.022, into, brassMat, 0.8);
+    fuse(g);
     walls.back = hg;
   }
 
@@ -221,56 +275,80 @@ export function buildCab({ decay = 0, seed = 1 } = {}) {
     const g = new THREE.Group();
     hg.add(g);
     const secW = (W - doorW) / 2; // width of each side section
-    const sideX = doorW / 2 + secW / 2;
+    const sideX = doorW / 2 + secW / 2, outward = new THREE.Vector3(0, 0, 1);
     // outer skin and inner skin (door pocket between)
     for (const s of [-1, 1]) {
       box(g, secW + wall, innerH, 0.03, shellMat, s * (sideX + wall / 2), innerH / 2, 0.015);
       const inner = box(g, secW, doorH - 0.14, 0.03, steelMat, s * sideX, 0.14 + (doorH - 0.14) / 2, front - 0.015); // up to the header, which has the same face
       inner.name = s < 0 ? 'front-left' : 'front-right';
-      box(g, secW, 0.14, 0.03, blackMat, s * sideX, 0.07, front - 0.015);
+      box(g, secW, 0.14, 0.03, kickMat, s * sideX, 0.07, front - 0.014, { round: 0.0018 });
+      for (const x of [0.03, secW - 0.03]) for (const y of [0.022, 0.12]) screw(g, s * (doorW / 2 + x), y, front + 0.0012, outward);
       // jamb return (brushed steel edge of opening)
-      box(g, 0.02, doorH, front, darkMetal, s * (doorW / 2 + 0.01), doorH / 2, front / 2);
+      box(g, 0.02, doorH, front + 0.0016, darkMetal, s * (doorW / 2 + 0.01), doorH / 2, front / 2 + 0.0008); // proud of the wall, or the two faces fight
     }
     // header
     box(g, W + wall * 2, innerH - doorH, 0.03, shellMat, 0, doorH + (innerH - doorH) / 2, 0.015);
-    box(g, W, innerH - doorH, 0.03, steelMat, 0, doorH + (innerH - doorH) / 2, front - 0.015);
-    box(g, doorW + 0.04, 0.02, front, darkMetal, 0, doorH + 0.01, front / 2);
-    box(g, W, 0.05, 0.02, brassMat, 0, innerH - 0.12, front + 0.0);
+    box(g, W, innerH - doorH, 0.03, doorMat, 0, doorH + (innerH - doorH) / 2, front - 0.015);
+    box(g, doorW + 0.04, 0.02, front + 0.0016, darkMetal, 0, doorH + 0.01, front / 2 + 0.0008);
+    box(g, W, 0.05, 0.02, brassMat, 0, innerH - 0.12, front + 0.0, { round: 0.004 });
+    for (const x of [-0.9, -0.5, 0.5, 0.9]) screw(g, x, doorH + 0.05, front, outward, railMat, 0.8);
 
     // car doors (slide into the pockets)
-    const doorMat = steelMat;
     const dw = doorW / 2 + 0.012;
     for (const s of [-1, 1]) {
       const dg = new THREE.Group();
       g.add(dg);
-      const leaf = box(dg, dw, doorH - 0.005, 0.028, doorMat, 0, doorH / 2, 0, { round: 0.004 });
-      leaf.castShadow = true;
-      // subtle vertical brushed reveal line + edge gasket
-      box(dg, 0.006, doorH - 0.01, 0.03, blackMat, -s * (dw / 2 - 0.003), doorH / 2, 0);
       dg.userData.closedX = s * dw / 2 - s * 0.006;
       dg.userData.openX = s * (doorW / 2 + dw / 2 - 0.01);
+      // a tall window in each leaf: a hole in the steel, a brass bead round it, and wired glass in a black gasket
+      const wx = [s * WINDOW.x0, s * WINDOW.x1].map((x) => x - dg.userData.closedX).sort((a, b) => a - b), wy = [WINDOW.y0, WINDOW.y1];
+      const shape = rounded(new THREE.Shape(), -dw / 2 + 0.003, 0.003, dw / 2 - 0.003, doorH - 0.008, 0.002);
+      shape.holes.push(rounded(new THREE.Path(), wx[0], wy[0], wx[1], wy[1], 0.022));
+      const steel = new THREE.ExtrudeGeometry(shape, { depth: 0.024, bevelEnabled: true, bevelSize: 0.003, bevelThickness: 0.002, bevelSegments: 2, curveSegments: 6 }).translate(0, 0.003, -0.012);
+      const uv = steel.attributes.uv, at = steel.attributes.position;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, at.getX(i) + at.getZ(i) + dg.userData.closedX, at.getY(i) + at.getZ(i)); // depth counts too, or the edges have no grain direction and shine white
+      const leaf = new THREE.Mesh(steel, doorMat);
+      leaf.castShadow = leaf.receiveShadow = true;
+      dg.add(leaf);
+      const ring = (grow, wide, depth, mat) => {
+        const o = rounded(new THREE.Shape(), wx[0] - grow - wide, wy[0] - grow - wide, wx[1] + grow + wide, wy[1] + grow + wide, 0.022 + grow + wide);
+        o.holes.push(rounded(new THREE.Path(), wx[0] - grow, wy[0] - grow, wx[1] + grow, wy[1] + grow, 0.022 + grow));
+        const m = new THREE.Mesh(new THREE.ExtrudeGeometry(o, { depth, bevelEnabled: true, bevelSize: 0.0015, bevelThickness: 0.0015, bevelSegments: 2, curveSegments: 6 }), mat);
+        metric(m.geometry); m.receiveShadow = true; dg.add(m); return m;
+      };
+      ring(-0.0005, 0.012, 0.002, brassMat).position.z = 0.0125;
+      ring(-0.006, 0.006, 0.003, blackMat).position.z = 0.0005;
+      const pane = new THREE.Mesh(new THREE.PlaneGeometry(wx[1] - wx[0], wy[1] - wy[0]), shaft.material);
+      pane.position.set((wx[0] + wx[1]) / 2, (wy[0] + wy[1]) / 2, 0);
+      pane.name = 'window';
+      dg.add(pane); dg.userData.pane = pane; shaft.panes.push(pane);
+      // rubber along the edge where the leaves meet
+      box(dg, 0.006, doorH - 0.01, 0.03, blackMat, -s * (dw / 2 - 0.003), doorH / 2, 0);
+      fuse(dg);
       dg.position.set(dg.userData.closedX, 0, front / 2);
       doors[s < 0 ? 'left' : 'right'] = dg;
     }
 
     // ----- button panel -----
-    panel = buildPanel({ decay, mats, rand });
+    panel = buildPanel({ mats, screw });
     panel.group.position.set(sideX, 1.22, front + 0.004);
     g.add(panel.group);
 
     // ----- floor indicator -----
-    display = buildDisplay({ decay, mats });
+    display = buildDisplay({ mats });
     display.group.position.set(0, doorH + (innerH - 0.12 - doorH) / 2 + 0.005, front + 0.002);
     g.add(display.group);
 
-    // capacity plate under the panel
-    const capTex = placardTexture([
-      { text: 'HALCYON LIFT CO.', size: 0.13, weight: 800, tracking: 6 },
-      { text: 'CAR Nº ∞  ·  4 PERSONS  ·  320 KG', size: 0.075, weight: 600, mono: true, alpha: 0.8, gap: 0.2 },
-    ], { w: 1024, h: 256, bg: '#121212', fg: '#cdb486', decay });
-    const cap = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.065), new THREE.MeshStandardMaterial({ map: capTex, metalness: 0.5, roughness: 0.4 }));
-    cap.position.set(sideX, 0.74, front + 0.003);
-    g.add(cap);
+    // what it may carry, under the panel, and who made it, above
+    const plateOf = (rows, w, h, y) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ ...castPlate(rows, 512, Math.round(512 * h / w)), metalness: 0.75, roughness: 0.42 }));
+      m.position.set(sideX, y, front + 0.0042); m.receiveShadow = true; g.add(m);
+      box(g, w + 0.004, h + 0.004, 0.004, brassMat, sideX, y, front + 0.002, { round: 0.0015 });
+      for (const s of [-1, 1]) screw(g, sideX + s * (w / 2 - 0.009), y, front + 0.0042, outward, brassMat, 0.62);
+    };
+    plateOf([['4 PERSONS   320 KG', 0.46, 0.27], ['DO NOT LEAN ON THE DOORS', 0.78, 0.17, { weight: 700 }]], 0.26, 0.07, 0.745);
+    plateOf([['HALCYON', 0.40, 0.30, { track: 0.14 }], ['LIFT COMPANY', 0.62, 0.15, { track: 0.16 }], ['No. 0013       1964', 0.86, 0.14, { weight: 700 }]], 0.2, 0.1, 1.745);
+    fuse(g);
 
     walls.front = hg;
   }
@@ -292,21 +370,26 @@ export function buildCab({ decay = 0, seed = 1 } = {}) {
     const diff = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 1.1), diffuserMat);
     diff.rotation.x = Math.PI / 2;
     diff.position.set(-s * (span - 0.31), -0.002, front + (D - front) / 2);
+    for (let i = 0; i < 4; i++) diff.geometry.attributes.uv.setX(i, (diff.geometry.attributes.uv.getX(i) + (s < 0 ? 0 : 1)) / 2); // half of the sheet each
     diff.name = 'diffuser';
     g.add(diff);
     // diffuser frame
-    box(g, 0.012, 0.012, 1.12, brassMat, -s * (span - 0.625), -0.004, front + (D - front) / 2);
+    box(g, 0.014, 0.012, 1.13, brassMat, -s * (span - 0.625), -0.004, front + (D - front) / 2, { round: 0.003 });
+    for (const e of [-1, 1]) box(g, 0.632, 0.012, 0.014, brassMat, -s * (span - 0.316), -0.004, front + (D - front) / 2 + e * 0.557, { round: 0.003 });
+    for (const z of [front + 0.02, front + 0.45, D - 0.45, D - 0.03]) screw(g, -s * (span - 0.80), 0, z, new THREE.Vector3(0, -1, 0), brassMat, 0.8);
+    for (const z of [front + 0.49, D - 0.49]) box(g, 0.27, 0.002, 0.0025, blackMat, -s * (span - 0.77), -0.0004, z); // where its sheets meet
     // downlights
     for (const z of [front + 0.28, D - 0.28]) {
       const dl = new THREE.Mesh(new THREE.CircleGeometry(0.035, 24), downlightMat);
       dl.rotation.x = Math.PI / 2;
       dl.position.set(-s * (span - 0.42), -0.003, z);
       g.add(dl);
-      const ring = new THREE.Mesh(new THREE.RingGeometry(0.035, 0.045, 32), brassMat);
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.039, 0.0045, 8, 32), brassMat);
       ring.rotation.x = Math.PI / 2;
       ring.position.set(-s * (span - 0.42), -0.0035, z);
       g.add(ring);
     }
+    fuse(g);
     ceiling[s < 0 ? 'left' : 'right'] = hg;
   }
 
@@ -323,77 +406,49 @@ export function buildCab({ decay = 0, seed = 1 } = {}) {
     ceiling.right.children[0].add(led);
   }
 
-  // certificate on the left wall
+  // the certificate on the left wall, in a frame that has been taken down and put back a few times
   {
-    const certTex = placardTexture(decay > 0 ? [
-      { text: 'CERTIFICATE OF OPERATION', size: 0.07, weight: 800, tracking: 4 },
-      { text: 'HALCYON LIFT CO.', size: 0.05, weight: 600, alpha: 0.7 },
-      { text: 'EXPIRED', size: 0.16, weight: 900, gap: 0.2 },
-      { text: 'LAST INSPECTION  14 · III · 1987', size: 0.045, mono: true, alpha: 0.6, gap: 0.16 },
-    ] : [
-      { text: 'CERTIFICATE OF OPERATION', size: 0.07, weight: 800, tracking: 4 },
-      { text: 'HALCYON LIFT CO.  ·  CAR Nº ∞', size: 0.05, weight: 600, alpha: 0.7 },
-      { text: 'Valid for all floors,', size: 0.065, weight: 500, gap: 0.12 },
-      { text: 'including those that do not exist.', size: 0.065, weight: 500, gap: 0.16 },
-      { text: 'INSPECTOR  ________  Nº 0013', size: 0.04, mono: true, alpha: 0.55 },
-    ], { w: 800, h: 1000, bg: '#efe9dc', fg: '#2a2620', decay: decay * 0.9 });
-    const frame = new THREE.Group();
-    box(frame, 0.012, 0.37, 0.3, blackMat, 0, 0, 0);
-    const paper = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 0.3), new THREE.MeshStandardMaterial({ map: certTex, roughness: 0.6 }));
-    paper.rotation.y = Math.PI / 2;
-    paper.position.x = 0.0065;
+    const frame = new THREE.Group(), fw = 0.3, fh = 0.37, out = new THREE.Vector3(1, 0, 0);
+    box(frame, 0.004, fh - 0.01, fw - 0.01, blackMat, -0.004, 0, 0);
+    for (const e of [-1, 1]) { box(frame, 0.014, 0.018, fw, brassMat, 0, e * (fh - 0.018) / 2, 0, { round: 0.004 }); box(frame, 0.014, fh, 0.018, brassMat, 0, 0, e * (fw - 0.018) / 2, { round: 0.004 }); }
+    for (const y of [-1, 1]) for (const z of [-1, 1]) screw(frame, 0.007, y * (fh - 0.018) / 2, z * (fw - 0.018) / 2, out, brassMat, 0.6);
+    const paper = new THREE.Mesh(new THREE.PlaneGeometry(fw - 0.034, fh - 0.034), new THREE.MeshStandardMaterial({ map: certificate(), color: 0xc4bfb6, roughness: 0.82 }));
+    paper.rotation.y = Math.PI / 2; paper.rotation.x = 0.008; paper.position.x = -0.0015; paper.receiveShadow = true;
     frame.add(paper);
-    const glass = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 0.35), new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.05, metalness: 0, transparent: true, opacity: 0.12, depthWrite: false }));
-    glass.rotation.y = Math.PI / 2;
-    glass.position.x = 0.0075;
+    fuse(frame);
+    const glass = new THREE.Mesh(new THREE.PlaneGeometry(fw - 0.03, fh - 0.03), new THREE.MeshPhysicalMaterial({ color: 0xfff4e2, roughness: 0.08, metalness: 0, transparent: true, alphaMap: scratchedPane(), opacity: 0.8, depthWrite: false }));
+    glass.rotation.y = Math.PI / 2; glass.position.x = 0.003;
     frame.add(glass);
     // left hinge-local space: the interior face sits at x = +wall
     frame.position.set(wall + 0.026, 1.5, 1.35);
-    if (decay > 0) frame.rotation.x = 0.12; // hangs crooked
+    frame.rotation.x = -0.011;
     walls.left.children[0].add(frame);
   }
 
   /* ---------- lights ---------- */
   const lights = new THREE.Group();
   root.add(lights);
-  const key = new THREE.PointLight(0xffd8a8, decay > 0 ? 0 : 2.2, 6, 2);
+  const key = new THREE.PointLight(0xffd8a8, 2.2, 6, 2);
   key.position.set(0, innerH - 0.25, 1.2);
-  key.castShadow = decay === 0;
+  key.castShadow = true;
   key.shadow.mapSize.set(512, 512);
   key.shadow.bias = -0.002;
   key.shadow.radius = 4;
   lights.add(key);
-  const fill = new THREE.PointLight(0xffe2c0, decay > 0 ? 0 : 1.1, 5, 2);
+  const fill = new THREE.PointLight(0xffe2c0, 1.1, 5, 2);
   fill.position.set(0, 1.3, 1.9);
   lights.add(fill);
-  // spill from whatever lies beyond the doors
-  const spill = new THREE.SpotLight(0xffffff, 0, 6, Math.PI * 0.42, 0.9, 1.5);
-  spill.position.set(0, 1.8, -2.6);
-  spill.target.position.set(0, 0.6, 1.6);
-  lights.add(spill, spill.target);
 
-  // decayed: a single dying fluorescent tube
-  let tube = null, tubeLight = null;
-  if (decay > 0) {
-    tubeLight = new THREE.PointLight(0xc8e6ff, 1.2, 5, 2);
-    tubeLight.position.set(0.3, innerH - 0.3, 1.0);
-    lights.add(tubeLight);
-    tube = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.9, 12), new THREE.MeshStandardMaterial({ color: 0x000000, emissive: new THREE.Color(0.8, 0.92, 1.0), emissiveIntensity: 3 }));
-    tube.rotation.x = Math.PI / 2;
-    tube.rotation.z = 0.18;
-    tube.position.set(0.3, innerH - 0.12, 1.0);
-    root.add(tube);
-    addDecayDressing(root, { rand, mats });
-  }
+  root.traverse((o) => { if (o.isMesh && o.material !== shaft.material) receiveCarLight(o.material, carLight); });
 
   /* ---------- api ---------- */
   const api = {
-    root, walls, ceiling, doors, panel, display, lights: { key, fill, spill, tubeLight }, mats, tube,
+    root, walls, ceiling, doors, panel, display, lights: { key, fill }, mats, shaft, carLight, traces,
     doorOpen: 0,
     setDoors(t) {
       api.doorOpen = t;
       const e = t; // already eased by caller
-      for (const d of [doors.left, doors.right]) d.position.x = THREE.MathUtils.lerp(d.userData.closedX, d.userData.openX, e);
+      for (const d of [doors.left, doors.right]) { d.position.x = THREE.MathUtils.lerp(d.userData.closedX, d.userData.openX, e); d.userData.pane.visible = e < 0.999; } // wide open, the glass is inside the wall
     },
     grid: null, // bounced light (core/gi.js), set by whoever puts the car in a world
     level: 1, bounce: 1,
@@ -403,8 +458,9 @@ export function buildCab({ decay = 0, seed = 1 } = {}) {
       api.level = k;
       api.setBounce(api.bounce);
       key.intensity = 3.4 * k; fill.intensity = 1.5 * k;
-      revealMat.emissiveIntensity = 1.7 * k;
-      diffuserMat.emissiveIntensity = 1.5 * k; downlightMat.emissiveIntensity = 6 * k;
+      revealMat.emissiveIntensity = REVEAL * k;
+      diffuserMat.emissiveIntensity = 1.9 * k; glassLevel.value = k;
+      downlightMat.emissiveIntensity = 6 * k;
     },
     /** 0 = assembled, 1 = fully unfolded flat. Staged: ceiling flaps, then walls. */
     unfold: 0,
@@ -444,16 +500,12 @@ function buttonTexture(id) {
   return toTexture(c);
 }
 
-function buildPanel({ decay, mats, rand }) {
-  const group = new THREE.Group();
-  const plateW = 0.3, plateH = 0.76;
-  const plate = new THREE.Mesh(new RoundedBoxGeometry(plateW, plateH, 0.012, 2, 0.004), mats.brassMat);
-  plate.position.z = 0.006;
-  group.add(plate);
-  // black glass inlay
-  const inlay = new THREE.Mesh(new THREE.PlaneGeometry(plateW - 0.04, plateH - 0.04), new THREE.MeshPhysicalMaterial({ color: 0x050506, roughness: 0.12, metalness: 0.2, clearcoat: 1 }));
-  inlay.position.z = 0.0125;
-  group.add(inlay);
+function buildPanel({ mats, screw }) {
+  const group = new THREE.Group(), still = new THREE.Group(); // still: what never moves
+  group.add(still);
+  const plateW = 0.3, plateH = 0.76, out = new THREE.Vector3(0, 0, 1);
+  box(still, plateW, plateH, 0.012, mats.brassMat, 0, 0, 0.006, { round: 0.004 });
+  for (const x of [-1, 1]) for (const y of [-1, 1]) screw(still, x * (plateW / 2 - 0.0105), y * (plateH / 2 - 0.0105), 0.0118, out, mats.brassMat, 0.72);
 
   const buttons = {};
   const colX = [-0.062, 0.062];
@@ -462,17 +514,17 @@ function buildPanel({ decay, mats, rand }) {
   capGeo.rotateX(Math.PI / 2);
   const bezelGeo = new THREE.TorusGeometry(0.0385, 0.004, 12, 48);
   const ringGeo = new THREE.RingGeometry(0.0338, 0.0378, 48);
-  const labelGeo = new THREE.PlaneGeometry(0.056, 0.056);
+  const labelGeo = new THREE.PlaneGeometry(0.056, 0.056), enamel = enamelTexture();
 
   BUTTON_LAYOUT.forEach((row, ri) => {
     row.forEach((id, ci) => {
       const x = colX[ci], y = rowY0 + ri * rowStep;
       if (id === 'KEY') {
         // decorative fire-service key switch
-        const k = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.01, 32), mats.brassMat);
-        k.rotation.x = Math.PI / 2; k.position.set(x, y + 0.004, 0.016); group.add(k);
+        const k = new THREE.Mesh(new THREE.CylinderGeometry(0.0185, 0.02, 0.01, 32), mats.brassMat);
+        k.rotation.x = Math.PI / 2; k.position.set(x, y + 0.004, 0.016); still.add(k);
         const slot = new THREE.Mesh(new THREE.BoxGeometry(0.003, 0.016, 0.004), mats.blackMat);
-        slot.position.set(x, y + 0.004, 0.022); slot.rotation.z = 0.5; group.add(slot);
+        slot.position.set(x, y + 0.004, 0.0195); slot.rotation.z = 0.5; still.add(slot);
         const t = new THREE.Mesh(new THREE.PlaneGeometry(0.07, 0.016), new THREE.MeshBasicMaterial({ map: labelTexture('SERVICE', { size: 256, fontScale: 0.22, color: '#bdb6a8', weight: 700 }), transparent: true, depthWrite: false }));
         t.scale.set(1, 3.6, 1); t.scale.y = 1;
         t.geometry = new THREE.PlaneGeometry(0.07, 0.07);
@@ -483,20 +535,18 @@ function buildPanel({ decay, mats, rand }) {
       g.position.set(x, y, 0.012);
       group.add(g);
       const bezel = new THREE.Mesh(bezelGeo, mats.railMat);
-      g.add(bezel);
+      if (id === '13') g.add(bezel); else { bezel.position.set(x, y, 0.012); still.add(bezel); } // nothing shows where 13 will be
       const ringMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: new THREE.Color(1.0, 0.78, 0.5), emissiveIntensity: 0.0, roughness: 1, toneMapped: true });
       const ring = new THREE.Mesh(ringGeo, ringMat);
       ring.position.z = 0.002;
       g.add(ring);
       // pale enamel caps with black numbers: readable from the doors and in every floor's light
-      const capMat = decay > 0
-        ? new THREE.MeshPhysicalMaterial({ color: 0x6b665d, metalness: 1, roughness: 0.7 })
-        : new THREE.MeshPhysicalMaterial({ color: 0xf2eee6, metalness: 0, roughness: 0.55, emissive: new THREE.Color(1.0, 0.62, 0.2), emissiveIntensity: 0 });
+      const capMat = new THREE.MeshPhysicalMaterial({ color: 0xf2eee6, map: enamel, metalness: 0, roughness: 0.42, emissive: new THREE.Color(1.0, 0.62, 0.2), emissiveIntensity: 0 });
       const cap = new THREE.Mesh(capGeo, capMat);
       cap.position.z = 0.006;
       g.add(cap);
       const labelMat = new THREE.MeshStandardMaterial({
-        map: buttonTexture(id), transparent: true, depthWrite: false, color: decay > 0 ? 0x2a2723 : 0x000000, roughness: 0.9,
+        map: buttonTexture(id), transparent: true, depthWrite: false, color: 0x000000, roughness: 0.9,
       });
       const label = new THREE.Mesh(labelGeo, labelMat);
       label.position.z = 0.0122;
@@ -510,15 +560,22 @@ function buildPanel({ decay, mats, rand }) {
     });
   });
 
-  // Braille-ish dots beside the numbers (detail)
+  // raised dots beside the numbers
   const dotGeo = new THREE.SphereGeometry(0.0012, 6, 4);
   for (const b of Object.values(buttons)) {
     for (let i = 0; i < 3; i++) {
-      const d = new THREE.Mesh(dotGeo, mats.steelMat);
-      d.position.set(b.group.position.x + (b.group.position.x < 0 ? -0.052 : 0.052), b.group.position.y + 0.008 - i * 0.006, 0.0135);
-      group.add(d);
+      const d = new THREE.Mesh(dotGeo, mats.railMat);
+      d.position.set(b.group.position.x + (b.group.position.x < 0 ? -0.052 : 0.052), b.group.position.y + 0.008 - i * 0.006, 0.0127);
+      still.add(d);
     }
   }
+  // black glass, and the fingers that have missed the buttons for sixty years
+  const inlay = new THREE.Mesh(new THREE.PlaneGeometry(plateW - 0.04, plateH - 0.04), new THREE.MeshPhysicalMaterial({
+    ...panelGlass(plateW - 0.04, plateH - 0.04, Object.values(buttons).map((b) => ({ x: b.group.position.x, y: b.group.position.y, wear: { L: 7, 13: 1, ALARM: 1, PHONE: 1 }[b.id] ?? 4 })), pressFingers), roughness: 1, metalness: 0, ior: 1.6,
+  }));
+  inlay.position.z = 0.0125;
+  still.add(inlay);
+  fuse(still);
 
   const api = {
     group, buttons,
@@ -530,7 +587,7 @@ function buildPanel({ decay, mats, rand }) {
         b.press = Math.max(0, b.press - dt * 5);
         const e = b.lit * flicker;
         b.ringMat.emissiveIntensity = e * 5.0 + (b.hover ? 0.6 : 0);
-        b.capMat.emissiveIntensity = decay > 0 ? 0 : e * 0.9;
+        b.capMat.emissiveIntensity = e * 0.9;
         b.cap.position.z = 0.006 - Math.sin(Math.min(1, b.press) * Math.PI) * 0.004;
         b.label.position.z = b.cap.position.z + 0.0062;
       }
@@ -539,15 +596,15 @@ function buildPanel({ decay, mats, rand }) {
   return api;
 }
 
-function buildDisplay({ decay, mats }) {
+function buildDisplay({ mats }) {
   const group = new THREE.Group();
   const w = 0.62, h = 0.17;
   const bezel = new THREE.Mesh(new RoundedBoxGeometry(w + 0.03, h + 0.03, 0.014, 2, 0.004), mats.blackMat);
   bezel.position.z = 0.007;
   group.add(bezel);
-  const dm = new DotMatrix({ cols: 120, rows: 30, dot: 8, on: decay > 0 ? '#5a3a14' : '#ffb547' });
+  const dm = new DotMatrix({ cols: 120, rows: 30, dot: 8, on: '#ffb547' });
   const screen = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({
-    map: dm.texture, color: new THREE.Color().setScalar(decay > 0 ? 0.25 : 2.2), // unlit, so the ceiling light can't wash it out
+    map: dm.texture, color: new THREE.Color().setScalar(2.2), // unlit, so the ceiling light can't wash it out
   }));
   screen.position.z = 0.0145;
   group.add(screen);
@@ -606,71 +663,36 @@ function buildDisplay({ decay, mats }) {
   };
 }
 
-/* decayed dressing: debris, vines, puddle, dust */
-function addDecayDressing(root, { rand, mats }) {
-  const { W, D, H } = CAB;
-  const g = new THREE.Group();
-  root.add(g);
-  // papers & debris
-  const paperMat = new THREE.MeshStandardMaterial({ color: 0xb8ad94, roughness: 0.95, side: THREE.DoubleSide });
-  for (let i = 0; i < 26; i++) {
-    const p = new THREE.Mesh(new THREE.PlaneGeometry(0.14 + rand() * 0.1, 0.2 + rand() * 0.08), paperMat);
-    p.rotation.set(-Math.PI / 2 + (rand() - 0.5) * 0.3, 0, rand() * 6.28);
-    p.position.set((rand() - 0.5) * (W - 0.3), 0.004 + i * 0.0006, 0.4 + rand() * (D - 0.6));
-    p.receiveShadow = true;
-    g.add(p);
-  }
-  // fallen ceiling tile + chunks
-  const tile = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.02, 0.5), mats.ceilingMat);
-  tile.position.set(-0.35, 0.03, 1.5); tile.rotation.set(0.12, 0.6, 0.18);
-  g.add(tile);
-  const rubbleMat = new THREE.MeshStandardMaterial({ color: 0x5c564c, roughness: 1 });
-  for (let i = 0; i < 40; i++) {
-    const s = 0.01 + rand() * 0.04;
-    const r = new THREE.Mesh(new THREE.DodecahedronGeometry(s, 0), rubbleMat);
-    r.position.set(-0.35 + (rand() - 0.5) * 0.9, s * 0.6, 1.5 + (rand() - 0.5) * 0.8);
-    r.rotation.set(rand() * 6, rand() * 6, rand() * 6);
-    g.add(r);
-  }
-  // hanging cables from the ceiling hole
-  const cableMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.6 });
-  for (let i = 0; i < 4; i++) {
-    const x0 = -0.5 + rand() * 0.3, z0 = 1.3 + rand() * 0.4, len = 0.4 + rand() * 0.7;
-    const pts = [];
-    for (let k = 0; k <= 8; k++) { const t = k / 8; pts.push(new THREE.Vector3(x0 + Math.sin(t * 3 + i) * 0.05, H - t * len, z0 + t * 0.08)); }
-    const c = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 16, 0.006, 6), cableMat);
-    c.name = 'cable';
-    g.add(c);
-  }
-  // vines creeping in from the corners
-  const vineMat = new THREE.MeshStandardMaterial({ color: 0x2c3a1c, roughness: 0.9 });
-  const leafMat = new THREE.MeshStandardMaterial({ color: 0x3f5a22, roughness: 0.8, side: THREE.DoubleSide });
-  const leafGeo = new THREE.CircleGeometry(0.03, 6); leafGeo.scale(1, 1.6, 1);
-  const leafInst = new THREE.InstancedMesh(leafGeo, leafMat, 420);
-  let li = 0;
-  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), s = new THREE.Vector3(), pos = new THREE.Vector3();
-  const corners = [[-W / 2 + 0.02, D - 0.02], [W / 2 - 0.02, D - 0.02], [-W / 2 + 0.02, 0.14]];
-  corners.forEach(([cx, cz], ci) => {
-    for (let v = 0; v < 3; v++) {
-      const pts = [];
-      let x = cx, z = cz, y = 0;
-      const top = 1.2 + rand() * 1.2;
-      for (let k = 0; k <= 12; k++) {
-        y = (k / 12) * top;
-        x = cx + Math.sin(k * 0.8 + v * 2 + ci) * 0.06 * (cx > 0 ? -1 : 1);
-        z = cz + Math.cos(k * 0.7 + v) * 0.06 * (cz > 1 ? -1 : 1);
-        pts.push(new THREE.Vector3(x, y, z));
-      }
-      const curve = new THREE.CatmullRomCurve3(pts);
-      g.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 40, 0.006, 5), vineMat));
-      for (let k = 0; k < 40 && li < 420; k++) {
-        curve.getPointAt(rand(), pos);
-        e.set(rand() * 6.28, rand() * 6.28, rand() * 6.28); q.setFromEuler(e);
-        const sc = 0.6 + rand() * 0.9; s.set(sc, sc, sc);
-        m4.compose(pos, q, s); leafInst.setMatrixAt(li++, m4);
-      }
-    }
+/** Cap of a button: enamel gone ivory, with a crescent of wear where thumbs land. */
+function enamelTexture() {
+  const c = canvas(128, 128), x = c.getContext('2d'), r = mulberry32(12);
+  x.fillStyle = '#fff'; x.fillRect(0, 0, 128, 128);
+  const g = x.createRadialGradient(64, 60, 20, 64, 64, 66); g.addColorStop(0, 'rgba(236,214,170,0)'); g.addColorStop(0.75, 'rgba(224,196,146,0.16)'); g.addColorStop(1, 'rgba(120,88,48,0.62)');
+  x.fillStyle = g; x.fillRect(0, 0, 128, 128);
+  x.strokeStyle = 'rgba(70,56,40,0.14)'; x.lineWidth = 0.7;
+  for (let i = 0; i < 16; i++) { const a = r() * 6.28, px = r() * 128, py = r() * 128; x.beginPath(); x.moveTo(px, py); x.lineTo(px + Math.cos(a) * 22, py + Math.sin(a) * 22); x.stroke(); }
+  return toTexture(c);
+}
+
+/** The smoked glass of the mirror: finger marks, a wipe or two, and silver going blind at the edges. */
+function smokedGlass(w, h, level) {
+  const m = new THREE.MeshBasicMaterial({ color: 0x3a2c1c, transparent: true, opacity: 0.24, depthWrite: false });
+  finish(m, {
+    key: 'smoked', uniforms: { uGlass: { value: new THREE.Vector2(w, h) }, uLevel: level }, map: '', rough: '',
   });
-  leafInst.count = li;
-  g.add(leafInst);
+  const wear = m.onBeforeCompile;
+  m.onBeforeCompile = (sh, r) => {
+    wear(sh, r);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec2 vGlassUv;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlassUv = uv;');
+    sh.fragmentShader = sh.fragmentShader.replace('void main() {', 'varying vec2 vGlassUv; uniform vec2 uGlass; uniform float uLevel;\nvoid main() {')
+      .replace('#include <opaque_fragment>', /* glsl */`
+        vec2 M = vGlassUv * uGlass, e = min(M, uGlass - M); float rim = min(e.x, e.y);
+        vec2 turned = mat2(0.88, 0.47, -0.47, 0.88) * M; vec3 a = max(texture2D(tWear, M / 0.31 + 0.13) * smoothstep(0.42, 0.60, texture2D(tWear, M * 1.3 + 0.6).b), texture2D(tWear, turned / 0.24) * smoothstep(0.50, 0.66, texture2D(tWear, turned * 1.1).b)).rgb, b = texture2D(tWear, M * vec2(0.9, 1.3)).rgb;
+        float low = smoothstep(0.75, 0.1, M.y), film = 0.020 + 0.30 * a.r * (0.25 + 0.75 * low * smoothstep(0.40, 0.62, b.b)) + 0.045 * smoothstep(0.5, 0.85, b.b) + 0.05 * texture2D(tWear, M / 0.5).g + 0.10 * exp(-rim / 0.012);
+        float blind = smoothstep(0.16, 0.0, rim + 0.13 * (texture2D(tWear, M * 2.3).b * 0.7 + texture2D(tWear, M * 9.0).b * 0.3) - 0.035);
+        float over = 1.0 - (1.0 - opacity) * (1.0 - film) * (1.0 - 0.75 * blind);
+        outgoingLight = (outgoingLight * opacity + vec3(0.36, 0.27, 0.18) * film * uLevel + vec3(0.030, 0.022, 0.015) * blind) / over; diffuseColor.a = over;
+        #include <opaque_fragment>`);
+  };
+  return m;
 }

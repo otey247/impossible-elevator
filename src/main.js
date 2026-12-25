@@ -12,6 +12,8 @@ import { Player } from './core/player.js';
 import { AudioEngine } from './core/audio.js';
 import { Voice } from './core/voice.js';
 import { buildCab, CAB } from './cab/cab.js';
+import { loadShaft } from './cab/shaft.js';
+import { loadFinish } from './cab/finish.js';
 import { Elevator } from './cab/elevator.js';
 import { HUD, showFailure } from './ui/hud.js';
 import { settings, setSetting, onSetting } from './core/settings.js';
@@ -104,11 +106,13 @@ async function build() {
   await frame();
 
   // ---- the cab ----
+  const doors = await loadTexture(doorsUrl); // a picture of every floor, seen through its door
+  await Promise.all([loadShaft(doors), loadFinish()]);
   const cabWorld = new World('cab', { movement: 'walk', exposure: 1.0, bounds: 30 });
-  const cab = buildCab({ decay: 0, seed: 1 });
+  const cab = buildCab({ seed: 1 });
   cabWorld.add(cab.root);
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const spec = { min: [-0.86, 0.08, 0.2], max: [0.86, 2.38, 2.12], res: [6, 7, 6], from: [0, 1.4, 1.25], room: [[-0.95, 0, 0.12], [0.95, 2.45, 2.2]] };
+  const spec = { min: [-0.86, 0.08, 0.2], max: [0.86, 2.38, 2.12], res: [6, 7, 6], from: [0, 1.4, 1.25], room: [[-0.97, -0.02, 0.10], [0.97, 2.47, 2.22]] }; // the room a little larger than it is: on its very edge, rounding would decide row by row what the walls reflect
   cab.grid = new LightGrid(spec, await loadBytes(cabLightUrl));
   cabWorld.scene.add(cab.grid);
   cab.setLightLevel(1);
@@ -133,7 +137,6 @@ async function build() {
   const floors = [];
   const ctx = { renderer, audio, camera, pmrem, hud, quality: post.quality };
   const mods = DEV.only ? FLOOR_MODULES.filter((m) => DEV.only.split(',').includes(m.meta.id)) : FLOOR_MODULES;
-  const doors = loadTexture(doorsUrl);
   const loading = mods.map((m) => m.load?.(ctx)); // all at once: they mostly wait for images to decode
   for (const l of loading) l?.catch(() => {}); // reported below, when the floor is built
   for (let i = 0; i < mods.length; i++) {
@@ -159,8 +162,8 @@ async function build() {
   const { connectDoorways } = await import('./core/doorways.js');
   connectDoorways(floors);
 
-  const elevator = new Elevator({ cabWorld, cab, floors, audio, voice, hud, player });
-  const finale = new Finale({ cabWorld, cab, elevator, player, audio, voice, hud, post, renderer, camera, floors, doors: await doors });
+  const elevator = new Elevator({ cabWorld, cab, floors, audio, voice, hud, player, post, doors });
+  const finale = new Finale({ cabWorld, cab, elevator, player, audio, voice, hud, post, renderer, camera, floors, doors });
   elevator.finale = finale;
 
   // landing call buttons
