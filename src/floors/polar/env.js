@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MOON, WIND, DOOR, FIELD } from './layout.js';
+import { MOON, WIND, DOOR, FIELD, SHIP } from './layout.js';
 
 /*
  * Light, air and material plumbing shared by everything on the fjord.
@@ -49,13 +49,22 @@ export function createEnv(ctx, assets) {
     uSnowT: { value: assets.snow },
     uIceT: { value: assets.ice },
     uWoodT: { value: assets.wood },
+    uLampK: { value: 1 },                                 // her lanterns, turned up
+    uLampA: { value: new THREE.Vector3(0, -99, 0) }, uLampB: { value: new THREE.Vector3(0, -99, 0) }, // where they are: over the stern, on deck
+    uAway: { value: 0 },                                  // 0 she lies in her berth .. 1 she is under sail
+    uBreak: { value: 0 },                                 // how far the ice round the berth is broken up
+    uHull: { value: new THREE.Vector4() },                // her place in the air, and the height of her keel
+    uHead: { value: new THREE.Vector2(1, 0) },            // the way she points
+    uShine: { value: 0 },                                 // light of the aurora she carries
+    uBow: { value: new THREE.Vector4(0, 1, 0, 0) },       // where in the sky she is seen, and how far she parts the curtains there
     uAurA: { value: null }, uAurB: { value: null }, uAurMix: { value: 0 },
   };
 
   const GLSL = /* glsl */`
-    uniform float uTime, uAur, uWind, uAurMix;
+    uniform float uTime, uAur, uWind, uAurMix, uLampK, uAway, uBreak, uShine;
     uniform vec3 uMoonDir, uMoonCol, uSkyCol, uAurCol, uLampCol, uWindDir, uDoorPos, uDoorCol;
-    uniform vec4 uField;
+    uniform vec4 uField, uHull, uBow;
+    uniform vec3 uLampA, uLampB; uniform vec2 uHead;
     uniform sampler2D uFieldT, uSnowT, uIceT, uAurA, uAurB;
     float pHash(vec3 p){ p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
     float pH2(vec2 p){ vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -66,9 +75,18 @@ export function createEnv(ctx, assets) {
     vec3 aurora(vec3 d, float lod){ vec2 uv = auroraUv(d); vec3 c = mix(textureLod(uAurA, uv, lod).rgb, textureLod(uAurB, uv, lod).rgb, uAurMix); return c * c * 3.0; }
     vec4 fieldAt(vec2 xz){ return texture2D(uFieldT, ((xz - uField.xy) / uField.z + 0.5) * ((uField.w - 1.0) / uField.w) + 0.5 / uField.w); }
     bool onField(vec2 xz){ vec2 a = abs(xz - uField.xy); return max(a.x, a.y) < uField.z * 0.5; }
+    // her berth: distance to the edge of the open water under her hull, which widens with ragged edges when she breaks out
+    float berth(vec2 xz){
+      vec2 d = xz - vec2(${SHIP.x.toFixed(1)}, ${SHIP.z.toFixed(1)}), q = vec2(d.x * ${Math.cos(SHIP.yaw).toFixed(5)} - d.y * ${Math.sin(SHIP.yaw).toFixed(5)}, d.x * ${Math.sin(SHIP.yaw).toFixed(5)} + d.y * ${Math.cos(SHIP.yaw).toFixed(5)});
+      if (abs(q.x) > 24.0 || abs(q.y) > 13.0) return 9.0;
+      float a = abs(q.x) / (q.x > 0.0 ? 16.6 : 15.2), w = q.x > 0.0 ? 3.7 * pow(max(1.0 - pow(min(a, 1.0), 2.4), 0.0), 0.72) : 3.7 * (1.0 - 0.5 * smoothstep(0.45, 1.0, a));
+      float e = max(abs(q.y) - w, (a - 1.0) * 12.0) + 0.3;
+      return uBreak > 0.0 ? e - uBreak * (0.4 + 2.6 * pN2(xz * 0.42) * pN2(xz * 0.42 + 9.0) + 0.9 * pN2(xz * 1.6) + 0.25 * pN2(xz * 6.0)) : e;
+    }
     // how much snow lies here: below zero the ice is bare. Fine noise frays the edge.
     float snowDepth(vec2 xz){
       if (!onField(xz)) return 0.15;
+      float hole = berth(xz); if (hole < 0.0) return max(hole, -0.2);
       float h = (fieldAt(xz).a - 0.5) * 0.4;
       vec2 w = vec2(dot(xz, uWindDir.xz), dot(xz, vec2(-uWindDir.z, uWindDir.x)));
       return h + ((pN2(w * vec2(0.9, 3.4)) - 0.5) * 0.034 + (pN2(w * vec2(3.0, 11.0)) - 0.5) * 0.016) * smoothstep(0.09, 0.0, abs(h));
@@ -116,7 +134,7 @@ export function createEnv(ctx, assets) {
    *   attrs, vertex: extra attribute/varying declarations and code after `transformed` is final
    *   pars, cut, surface, normal, light, final: GLSL inserted at that stage
    *     surface: diffuseColor, roughnessFactor, metalnessFactor    normal: `normal` (view space)
-   *     light: after lighting, reflectedLight.*                    final: outgoingLight
+   *     move: `transformed`, before anything reads it          light: after lighting, reflectedLight.*                    final: outgoingLight
    *   moon: expression multiplying direct moonlight                uniforms
    */
   const patch = (mat, o = {}) => {
@@ -127,13 +145,15 @@ export function createEnv(ctx, assets) {
       const V = (at, code) => { sh.vertexShader = sh.vertexShader.replace(at, `${at}\n${code}`); };
       const F = (at, code) => { if (code) sh.fragmentShader = sh.fragmentShader.replace(at, `${at}\n${code}`); };
       V('#include <common>', `varying vec3 vWPos;\nuniform float uTime, uWind;\n${o.attrs || ''}`);
+      if (o.move) V('#include <begin_vertex>', o.move);
       V('#include <fog_vertex>', `{ vec4 wp_ = vec4(transformed, 1.0);
         #ifdef USE_INSTANCING
           wp_ = instanceMatrix * wp_;
         #endif
         vWPos = (modelMatrix * wp_).xyz; } ${o.vertex || ''}`);
       F('#include <common>', `varying vec3 vWPos;\n${GLSL}\n${o.glint ? GLINT : ''}\nfloat fMoon = 1.0;\n${o.pars || ''}`);
-      F('#include <clipping_planes_fragment>', `${o.side === 'below' ? 'if (vWPos.y > 0.0) discard;' : o.side === 'above' ? 'if (vWPos.y < -0.03) discard;' : ''}\n${o.cut || ''}`);
+      F('#include <clipping_planes_fragment>', `${o.pars && o.pars.includes('litAt') ? 'litAt = vWPos;' : ''}
+${o.side === 'below' ? 'if (vWPos.y > 0.0) discard;' : o.side === 'above' ? 'if (vWPos.y < -0.03) discard;' : ''}\n${o.cut || ''}`);
       F('#include <metalnessmap_fragment>', o.surface);
       F('#include <normal_fragment_maps>', o.normal);
       F('#include <aomap_fragment>', o.light);
@@ -158,9 +178,16 @@ export function createEnv(ctx, assets) {
     const m = mesh.isInstancedMesh ? new THREE.InstancedMesh(mesh.geometry, mm, mesh.count) : new THREE.Mesh(mesh.geometry, mm);
     if (mesh.isInstancedMesh) { m.instanceMatrix = mesh.instanceMatrix; m.instanceColor = mesh.instanceColor; m.boundingSphere = mesh.boundingSphere; }
     mesh.updateWorldMatrix(true, false);
-    m.matrixAutoUpdate = false; m.matrix.copy(mesh.matrixWorld);
+    m.matrixAutoUpdate = false; m.matrix.copy(mesh.matrixWorld); m.visible = mesh.visible;
     const g = new THREE.Group(); g.scale.set(1, -1, 1); g.add(m); g.name = `${mesh.name}-reflection`;
+    mesh.userData.twin = m;
     return g;
+  };
+
+  /** Move a mesh with a matrix of its own, and whatever mirrors it. */
+  const place = (mesh, matrix) => {
+    mesh.matrix.copy(matrix); mesh.matrixWorldNeedsUpdate = true;
+    const t = mesh.userData.twin; if (t) { t.matrix.copy(matrix); t.matrixWorldNeedsUpdate = true; t.visible = mesh.visible; }
   };
 
   /* ---------- lights ---------- */
@@ -184,5 +211,5 @@ export function createEnv(ctx, assets) {
     { t0: PI * 0.5, t1: PI, color: c(0.9, 0.5).add(new THREE.Color(0.02, 0.024, 0.03)) },
     { t0: PI * 0.24, t1: PI * 0.46, p0: PI * 1.1, pl: PI * 0.8, color: c(1.0, 0.6) },
   ], { dir: U.uMoonDir.value, radius: 0.3, color: new THREE.Color(0.07, 0.085, 0.11) });
-  return { quality: ctx.quality, U, GLSL, GLINT, patch, reflect, lights, moon, door, environment };
+  return { quality: ctx.quality, U, GLSL, GLINT, patch, reflect, place, lights, moon, door, environment };
 }
