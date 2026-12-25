@@ -11,7 +11,8 @@ import { M } from './lobby/kit.js';
 import { Portal } from '../core/portal.js';
 import { distanceOnly } from '../core/post.js';
 import { bakeStatic } from './abandoned/bake.js';
-import { LightGrid, captureEnvironment } from '../core/gi.js';
+import { LightGrid } from '../core/gi.js';
+import { loadRoom } from './lobby/room.js';
 import { loadBytes } from '../core/assets.js';
 import lightUrl from '../assets/lobby/light.bin?url';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -27,8 +28,8 @@ export const meta = { id: 'L', label: 'L', level: 1, name: 'The Lobby', subtitle
 const GRID = { min: [-8.6, 0.3, -20.6], max: [8.6, 7.2, -0.4], res: [14, 7, 16], from: [0, 2.6, -8.6], far: 70 };
 
 export async function load() {
-  const [light, street, stones] = await Promise.all([loadBytes(lightUrl), loadStreet(), loadStones()]);
-  return { light, street, stones };
+  const [light, street, stones, room] = await Promise.all([loadBytes(lightUrl), loadStreet(), loadStones(), loadRoom()]);
+  return { light, street, stones, room };
 }
 
 export function create(ctx) {
@@ -131,19 +132,14 @@ export function create(ctx) {
   chLight.shadow.autoUpdate = false; chLight.shadow.needsUpdate = true;
   scene.add(new LightGrid(GRID, ctx.assets.light));
   world.gi = {
-    spec: GRID,
+    spec: GRID, unseen: [A.chandelier.air, A.chandelier.halo],
     prepare() {
-      for (const o of [interior.decals.wash, interior.decals.blob, A.chandelier.air, A.chandelier.halo]) if (o) o.visible = false;
+      for (const o of [interior.decals.wash, interior.decals.blob, ...world.gi.unseen]) if (o) o.visible = false;
       for (const l of [bankLight, onyxLight, loungeLight, entryLight]) { l.castShadow = true; l.shadow.mapSize.set(512, 512); l.shadow.bias = -0.004; l.shadow.normalBias = 0.03; l.shadow.camera.near = 0.35; }
     },
   };
   street.mirrorFronts();
-  // the materials will be lit by the environment, so let them compile that way from the start, against black
-  const black = ctx.pmrem.fromScene(new THREE.Scene()).texture;
-  scene.environment = black; scene.environmentIntensity = 0;
-  scene.environment = captureEnvironment(ctx.renderer, ctx.pmrem, scene, GRID.from, { hide: [A.chandelier.air, A.chandelier.halo] });
-  black.dispose();
-  scene.environmentIntensity = 1;
+  scene.environment = ctx.assets.room(ctx.pmrem);
 
   /* ---------------- the air: smoke and polish, lit by the chandelier and by the city through the sunburst window ---------------- */
   world.volume = {
