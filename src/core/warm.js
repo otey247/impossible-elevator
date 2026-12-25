@@ -103,7 +103,7 @@ const neighbours = (world) => world.portals.filter((p) => p.link && p.link.world
 /** Every image a world's surfaces use (not what was drawn at run time: that could not be sent again). */
 function texturesOf(renderer, world) {
   const found = new Set();
-  const add = (t) => { if (t?.isTexture && !t.isRenderTargetTexture && t.image && t.version > 0) found.add(t); };
+  const add = (t) => { if (t?.isTexture && !t.isRenderTargetTexture && !t.isDepthTexture && t.image && t.version > 0) found.add(t); };
   for (const m of world.materials) {
     for (const k in m) if (m[k]?.isTexture) add(m[k]);
     const uniforms = renderer.properties.get(m).uniforms ?? m.uniforms ?? {};

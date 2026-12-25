@@ -292,7 +292,7 @@ export function create(ctx) {
       const lit = t > 7 && t < T.break + 2.2;
       cab.display.set(lit ? { mode: 'normal', dir: 0, name: '', floor: String(NOW + Math.round(YEARS * (1 - count))) } : { mode: 'off' });
       cab.display.update(dt, t);
-      shaftLight.shadow.needsUpdate = S.shaft > 0.01; // the vines are moving
+      shaftLight.shadow.needsUpdate = S.shaft > 0.01 || !shaftLight.shadow.map; // the vines are moving
       if (!calm && isCurrent && t - dt < T.break && t >= T.break) player.shake = 0.7;
       snd.cue?.(t);
     },
