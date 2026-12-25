@@ -7,7 +7,7 @@ import { buildDebris, buildSparkles } from './orbit/props.js';
 import { buildAurora } from './orbit/aurora.js';
 import { setupOrbitAudio } from './orbit/sound.js';
 
-export const meta = { id: '12', label: '12', level: 12, name: 'Low Orbit', subtitle: 'Four hundred kilometres up', voice: '12' };
+export const meta = { id: '12', label: '12', level: 12, name: 'Low Orbit', subtitle: 'Four hundred kilometers up', voice: '12' };
 
 const DEG = Math.PI / 180;
 const DEVQ = new URLSearchParams(location.search);

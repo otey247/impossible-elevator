@@ -1,12 +1,15 @@
 {
   "name": "elevator",
   "version": "1.0.0",
-  "description": "",
-  "main": "index.js",
+  "description": "A first-person elevator whose doors open on places that could not fit inside the building. Three.js, stencil portals, spatial audio.",
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview --port 4173"
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "test": "node scripts/ux.mjs",
+    "test:tour": "node scripts/tour.mjs",
+    "test:playthrough": "node scripts/e2e.mjs",
+    "screenshots": "node scripts/screenshots.mjs"
   },
   "keywords": [],
   "author": "",
@@ -17,5 +20,6 @@
     "vite": "^8.3.4",
     "vite-plugin-singlefile": "^2.3.3"
   },
-  "type": "module"
+  "type": "module",
+  "private": true
 }

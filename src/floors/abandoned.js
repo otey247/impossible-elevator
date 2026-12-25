@@ -1,3 +1,4 @@
+import { settings } from '../core/settings.js';
 import * as THREE from 'three';
 import { World } from '../core/world.js';
 import { Portal } from '../core/portal.js';
@@ -72,7 +73,7 @@ export function create(ctx) {
     ids.forEach((id, i) => {
       const b = panel.buttons[id];
       b.ring.material = ringMat; b.cap.material = capMat;
-      const img = b.labelMat.map && b.labelMat.map.image;
+      const img = b.label.material.map && b.label.material.map.image;
       const col = i % N, row = Math.floor(i / N);
       if (img) actx.drawImage(img, col * S, row * S, S, S);
       const g = b.label.geometry.clone();
@@ -176,7 +177,7 @@ export function create(ctx) {
   for (const id of Object.keys(panel.buttons)) {
     const b = panel.buttons[id];
     world.addInteractable(b.hit, {
-      label: 'Dead button',
+      label: 'This button no longer works',
       onPress: () => {
         b.hit.getWorldPosition(tmp);
         spk.emit(tmp, new THREE.Vector3(0, 0.2, -1), 16 + Math.floor(Math.random() * 10));
@@ -202,18 +203,22 @@ export function create(ctx) {
   const glowBase = new THREE.Color(0.8, 0.92, 1.0);
 
   world.onUpdate((dt, t, info) => {
-    /* flicker */
+    /* flicker: each level is held for a moment, which keeps it under three flashes a second */
+    const slot = Math.floor(t / 0.18);
+    const step = slot !== F.slot;
+    F.slot = slot;
     if (forceStutter) { F.mode = 'stutter'; F.t = 0; F.dur = 0.6 + Math.random() * 0.6; forceStutter = 0; }
     F.t += dt;
     if (F.t > F.dur) nextMode();
     let k;
     switch (F.mode) {
-      case 'on': k = 0.92 + 0.08 * Math.sin(t * 31) * Math.sin(t * 7.3) + (Math.random() < 0.01 ? -0.4 : 0); break;
-      case 'dip': k = 0.25 + Math.random() * 0.2; break;
-      case 'stutter': k = Math.random() < 0.45 ? 0.05 : 0.7 + Math.random() * 0.3; break;
+      case 'on': k = 0.92 + 0.08 * Math.sin(t * 31) * Math.sin(t * 7.3); break;
+      case 'dip': k = 0.35; break;
+      case 'stutter': k = !step ? F.last : F.last > 0.5 ? (Math.random() < 0.7 ? 0.05 : 0.9) : 0.7 + Math.random() * 0.3; break;
       case 'off': k = 0.0; break;
-      default: { const p = F.t / F.dur; k = Math.random() < 0.35 + p * 0.5 ? 0.6 + p * 0.4 : 0.02; }
+      default: { const p = F.t / F.dur; k = !step ? F.last : F.last > 0.5 && Math.random() > p ? 0.02 : 0.6 + p * 0.4; }
     }
+    if (settings.calm) k = 0.9;
     if (Math.abs(k - F.last) > 0.5 && snd.ready) snd.tick(Math.abs(k - F.last));
     F.last = k;
     F.k += (k - F.k) * Math.min(1, dt * 40);

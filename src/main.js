@@ -8,7 +8,8 @@ import { AudioEngine } from './core/audio.js';
 import { Voice } from './core/voice.js';
 import { buildCab, CAB } from './cab/cab.js';
 import { Elevator } from './cab/elevator.js';
-import { HUD } from './ui/hud.js';
+import { HUD, showFailure } from './ui/hud.js';
+import { settings, setSetting, onSetting } from './core/settings.js';
 import { FLOOR_MODULES } from './floors/index.js';
 import { Finale } from './finale/finale.js';
 import { footstep } from './core/footsteps.js';
@@ -25,7 +26,23 @@ const DEV = {
 };
 
 const canvas = document.getElementById('gl');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, stencil: true, powerPreference: 'high-performance', preserveDrawingBuffer: DEV.shot || params.has('pdb') });
+function createRenderer() {
+  try {
+    return new THREE.WebGLRenderer({ canvas, antialias: false, stencil: true, powerPreference: 'high-performance', preserveDrawingBuffer: DEV.shot || params.has('pdb') });
+  } catch (e) {
+    showFailure({
+      title: "This browser can't show the elevator",
+      text: 'It needs WebGL 2 for the 3D view. Turn on hardware acceleration in your browser settings, or open this page in a current version of Chrome, Edge, Firefox or Safari.',
+      detail: e.message,
+    });
+    throw e;
+  }
+}
+const renderer = createRenderer();
+canvas.addEventListener('webglcontextlost', () => showFailure({
+  title: 'The 3D view stopped',
+  text: 'The browser closed its connection to the graphics hardware. This can happen when a device runs low on memory. Reload the page to start again.',
+}));
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
@@ -40,7 +57,7 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.03, 6000);
 const portals = new PortalRenderer(renderer);
 const hud = new HUD();
-if (DEV.shot) hud.hide(true);
+document.body.classList.toggle('shot', DEV.shot);
 const audio = new AudioEngine();
 const voice = new Voice(audio, hud);
 const player = new Player(camera, canvas);
@@ -63,7 +80,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const frame = () => new Promise((r) => requestAnimationFrame(r));
 
 async function build() {
-  hud.setProgress(0.05, 'Pouring the terrazzo');
+  hud.setProgress(0.05);
   await document.fonts.ready.catch(() => {});
   try { await Promise.all(['800 40px "Inter Tight"', '700 20px "JetBrains Mono"'].map((f) => document.fonts.load(f))); } catch (e) { /* offline: fall back */ }
   await frame();
@@ -77,6 +94,7 @@ async function build() {
   cabWorld.scene.environment = env;
   cabWorld.scene.environmentIntensity = 0.22;
   cabWorld.surface = 'stone';
+  cabWorld.bloom = { strength: 0.14, radius: 0.35, threshold: 1.0 }; // the ceiling light is large: more than this fogs the view from the back of the car
   // the back-wall mirror is a real reflection: a portal that looks back into its own world
   {
     const m = cab.root.getObjectByName('mirror');
@@ -87,7 +105,7 @@ async function build() {
     mirror.link = mirror;
   }
   audio.registerWorld(cabWorld, { reverb: { seconds: 0.45, decay: 4, wet: 0.12, tone: 5000 } });
-  hud.setProgress(0.15, 'Polishing the brass');
+  hud.setProgress(0.15);
   await frame();
 
   // ---- floors ----
@@ -96,7 +114,7 @@ async function build() {
   const mods = DEV.only ? FLOOR_MODULES.filter((m) => DEV.only.split(',').includes(m.meta.id)) : FLOOR_MODULES;
   for (let i = 0; i < mods.length; i++) {
     const mod = mods[i];
-    hud.setProgress(0.15 + 0.75 * (i / mods.length), `Building ${mod.meta.label === 'L' ? 'the lobby' : 'floor ' + mod.meta.label}`);
+    hud.setProgress(0.15 + 0.75 * (i / mods.length), `Loading floor ${i + 1} of ${mods.length}`);
     await frame();
     const t0 = performance.now();
     let world;
@@ -117,7 +135,7 @@ async function build() {
   const { connectDoorways } = await import('./core/doorways.js');
   connectDoorways(floors);
 
-  const elevator = new Elevator({ cabWorld, cab, floors, audio, voice, hud, player, onArrive: (f) => hud.setLocation(f) });
+  const elevator = new Elevator({ cabWorld, cab, floors, audio, voice, hud, player });
   const finale = new Finale({ cabWorld, cab, elevator, player, audio, voice, hud, post, renderer, camera, floors });
   elevator.finale = finale;
 
@@ -149,10 +167,27 @@ function worldsToTick(root, depth = 2, out = new Set()) {
 function onWorldChange(world, from) {
   const f = world.floor;
   if (f) {
-    hud.setLocation(f);
+    app.elevator.visit(f.id);
+    hud.coachDone('walk');
     if (from !== app.cabWorld && from.floor && from.floor !== f) hud.floorCard(f);
-  } else if (world === app.cabWorld) hud.setLocation(app.elevator.current);
+  } else if (world === app.cabWorld) hud.coachDone('explore');
   hud.setMode(world.movement);
+}
+
+/** Tell the interface where the visitor is and what they can do from here. */
+function syncHud() {
+  const e = app.elevator;
+  const away = player.world !== app.cabWorld;
+  const floors = e.directory();
+  hud.setState({
+    floors,
+    seen: floors.filter((f) => f.visited).length,
+    current: (away ? player.world.floor : e.current).id,
+    away,
+    cinema: e.state === 'finale',
+    ridingTo: !away && e.riding ? e.target : null,
+  });
+  hud.coachReady(!away && e.state === 'open');
 }
 
 function simulate(dt) {
@@ -181,7 +216,8 @@ function simulate(dt) {
 
 function draw(dt) {
   const hover = started ? player.updateHover() : null;
-  hud.setPrompt(hover ? hover.label : null);
+  hud.setPrompt(hover ? (player.hoverAt ? hover.label : `${hover.label} (E)`) : null, player.hoverAt);
+  syncHud();
   audio.update(camera, player.world, app.elevator.openPortals(player.world), dt);
   portals.beginFrame();
   renderer.info.reset();
@@ -205,7 +241,7 @@ function loop() {
   const dt = Math.min(clock.getDelta(), 1 / 20) * DEV.ts;
   if (!app) return;
   if (DEV.frozen) return; // tests drive time and drawing with window.__advance()
-  simulate(dt);
+  if (!hud.paused) simulate(dt); // the world waits while a dialog is open
   draw(dt);
 
   // adaptive resolution: keep the frame rate smooth on weaker GPUs
@@ -233,14 +269,13 @@ async function main() {
 
   player.onWorldChange = onWorldChange;
   player.onStep = (world, run) => footstep(audio, world, player, run);
-  player.setWorld(cabWorld, new THREE.Vector3(0, 0, 1.35), 0);
-  hud.setLocation(elevator.current);
+  elevator.seat();
   hud.setMode('walk');
 
   // dev entry points
   if (DEV.floor) {
     const f = floors.find((x) => x.id === DEV.floor);
-    if (f) { elevator.linkTo(f); elevator.doorRaw = 1; elevator.state = 'open'; hud.setLocation(f); elevator.cab.display.set({ floor: f.label, name: f.name.toUpperCase() }); }
+    if (f) { elevator.linkTo(f); elevator.doorRaw = 1; elevator.state = 'open'; elevator.cab.display.set({ floor: f.label, name: f.name.toUpperCase() }); }
   }
   if (DEV.at) {
     const f = floors.find((x) => x.id === DEV.at);
@@ -248,41 +283,55 @@ async function main() {
       elevator.linkTo(f); elevator.doorRaw = 1; elevator.state = 'open';
       const p = new THREE.Vector3(0, 0, -2.5).applyMatrix4(f.landing.anchor);
       player.setWorld(f.world, p, 0);
-      hud.setLocation(f);
     }
   }
   if (DEV.pos) { const [x, y, z] = DEV.pos.split(',').map(Number); player.pos.set(x, y, z); }
   if (DEV.yaw) player.yaw = Number(DEV.yaw);
   if (DEV.pitch) player.pitch = Number(DEV.pitch);
 
-  hud.setProgress(1, 'Ready');
+  hud.actions = {
+    goTo: (id) => elevator.goTo(id),
+    recall: () => hud.cut(() => elevator.recall()),
+    skip: () => hud.cut(() => app.finale.skip()),
+    reset: () => elevator.resetProgress(),
+  };
+  onSetting((key) => { if (key === 'sound') audio.setMuted(!settings.sound); });
+
+  hud.setProgress(1);
   const start = async () => {
     started = true;
-    audio.init();
-    audio.resume();
-    await voice.load();
-    elevator.initAudio();
-    app.finale.initAudio();
+    player.enabled = true;
+    try {
+      audio.setMuted(!settings.sound);
+      audio.init();
+      audio.resume();
+      elevator.initAudio();
+      app.finale.initAudio();
+      await voice.load();
+    } catch (e) {
+      console.error('audio', e);
+      setSetting('captions', true);
+      hud.toast('Sound is not available here. Announcements appear as captions.');
+    }
     if (!DEV.floor && !DEV.at) setTimeout(() => voice.announce('welcome', elevator), 1200);
     if (DEV.finale) { elevator.revealThirteen(); setTimeout(() => elevator.press('13'), 500); }
   };
   if (DEV.autostart) {
     document.getElementById('start')?.remove();
-    document.getElementById('hud').classList.add('on');
+    hud.begin();
     started = true;
     if (DEV.finale) { elevator.revealThirteen(); elevator.after(0.3, () => elevator.press('13')); }
-  } else hud.ready(start);
+  } else {
+    player.enabled = false; // the world is visible behind the start screen, but not yet in use
+    hud.ready(start);
+  }
 
-  // sound toggle
-  const toggleMute = () => { audio.setMuted(!audio.muted); document.body.classList.toggle('muted', audio.muted); };
-  document.getElementById('btn-sound').addEventListener('click', toggleMute);
-  window.addEventListener('keydown', (e) => { if (e.code === 'KeyM') toggleMute(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) audio.resume(); });
   // touch vertical buttons
   const vb = (id, v) => {
     const el = document.getElementById(id);
-    el.addEventListener('touchstart', (e) => { e.preventDefault(); e.stopPropagation(); player.joyVertical = v; }, { passive: false });
-    el.addEventListener('touchend', (e) => { e.preventDefault(); player.joyVertical = 0; });
+    el.addEventListener('pointerdown', () => { player.joyVertical = v; });
+    for (const type of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(type, () => { player.joyVertical = 0; });
   };
   vb('vb-up', 1); vb('vb-down', -1);
 
@@ -292,6 +341,9 @@ async function main() {
 
 main().catch((e) => {
   console.error(e);
-  const l = document.getElementById('load-label');
-  if (l) l.textContent = 'Something went wrong: ' + e.message;
+  showFailure({
+    title: 'The elevator did not load',
+    text: 'Something stopped while the floors were loading. Reload the page to try again.',
+    detail: e.message,
+  });
 });

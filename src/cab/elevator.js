@@ -2,16 +2,20 @@ import * as THREE from 'three';
 import { Portal, linkPortals } from '../core/portal.js';
 import { CAB, BUTTON_LAYOUT } from './cab.js';
 import { elevatorChime, doorMotion, rideSound, Muzak } from '../core/audio.js';
+import { floorLabel, floorInText } from '../ui/hud.js';
+import { settings, setSetting } from '../core/settings.js';
 
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const DOOR_TIME = 1.7;
+export const THIRTEEN = { id: '13', label: '13', level: 13, name: 'Does Not Exist', subtitle: 'Not on the building plans', anomaly: true };
+const REVEAL_AFTER = 3; // floors visited, not counting the lobby
 
 /**
  * Elevator state machine: buttons, doors (car + landing), the ride, announcements and
  * which floor the cab's door portal currently opens onto.
  */
 export class Elevator {
-  constructor({ cabWorld, cab, floors, audio, voice, hud, player, onArrive }) {
+  constructor({ cabWorld, cab, floors, audio, voice, hud, player }) {
     this.cabWorld = cabWorld;
     this.cab = cab;
     this.floors = floors; // array of floor descriptors with .world and .landing
@@ -20,7 +24,6 @@ export class Elevator {
     this.voice = voice;
     this.hud = hud;
     this.player = player;
-    this.onArrive = onArrive;
     this.current = this.byId.get('L') || floors[0];
     this.target = null;
     this.state = 'closed'; // closed | opening | open | closing | moving | finale
@@ -29,7 +32,7 @@ export class Elevator {
     this.doorDir = 0;
     this.moveT = 0;
     this.moveDur = 0;
-    this.visited = new Set();
+    this.visited = new Set([this.current.id, ...settings.visited.filter((id) => id === '13' || this.byId.has(id))]);
     this.thirteenRevealed = false;
     this.lightFlicker = 1;
     this.queueOpen = false;
@@ -80,13 +83,8 @@ export class Elevator {
     const panel = this.cab.panel;
     for (const [id, b] of Object.entries(panel.buttons)) {
       const floor = this.byId.get(id);
-      let label = id;
-      if (floor) label = `${floor.label === 'L' ? 'Lobby' : 'Floor ' + floor.label} · ${floor.name}`;
-      if (id === 'OPEN') label = 'Open doors';
-      if (id === 'CLOSE') label = 'Close doors';
-      if (id === 'ALARM') label = 'Alarm';
-      if (id === 'PHONE') label = 'Emergency phone';
-      if (id === '13') label = 'Floor 13';
+      const label = { OPEN: 'Open the doors', CLOSE: 'Close the doors', ALARM: 'Ring the alarm', PHONE: 'Call for help', 13: 'Floor 13' }[id]
+        || (floor ? (floor.id === 'L' ? floor.name : `${floorLabel(floor)}, ${floor.name}`) : `Floor ${id}`);
       this.cabWorld.addInteractable(b.hit, {
         label,
         enabled: () => !b.hidden && this.state !== 'finale',
@@ -95,6 +93,32 @@ export class Elevator {
       });
     }
     // 13 starts hidden: a blank plate
+    this._setThirteenVisible(false);
+    if (this._floorsSeen() >= REVEAL_AFTER) { this._setThirteenVisible(true); this.thirteenRevealed = true; }
+  }
+
+  /** Floors visited that count toward the hidden one. */
+  _floorsSeen() { return [...this.visited].filter((id) => id !== 'L' && id !== '13').length; }
+
+  /** Everything the floor list can offer right now. */
+  directory() {
+    const list = this.floors.map((f) => ({ id: f.id, label: f.label, level: f.level, name: f.name, subtitle: f.subtitle, visited: this.visited.has(f.id) }));
+    if (this.thirteenRevealed) list.push({ ...THIRTEEN, visited: this.visited.has('13'), isNew: !this.visited.has('13') });
+    return list;
+  }
+
+  visit(id) {
+    if (this.visited.has(id)) return;
+    this.visited.add(id);
+    setSetting('visited', [...this.visited]);
+    if (!this.thirteenRevealed && this._floorsSeen() >= REVEAL_AFTER) this.after(9, () => { if (this._floorsSeen() >= REVEAL_AFTER) this.revealThirteen(); });
+  }
+
+  /** Forget where the visitor has been; floor 13 goes back into hiding. */
+  resetProgress() {
+    this.visited = new Set(['L', this.current.id]);
+    setSetting('visited', [...this.visited]);
+    this.thirteenRevealed = false;
     this._setThirteenVisible(false);
   }
 
@@ -114,7 +138,7 @@ export class Elevator {
         for (let i = 0; i < 6; i++) a.burst(this.speaker.node, { time: t + i * 0.07 + Math.random() * 0.04, dur: 0.05, freq: 1200 + Math.random() * 3000, Q: 4, gain: 0.25 });
         a.chirp(this.speaker.node, { time: t + 0.1, f0: 60, f1: 30, dur: 0.6, gain: 0.3, type: 'sawtooth' });
       }
-      this.hud.toast('A new button has appeared on the panel.');
+      this.hud.toast('A button for floor 13 has appeared.', 10000);
     }
   }
 
@@ -142,24 +166,83 @@ export class Elevator {
     if (id === 'CLOSE') { if (this.state === 'open') this.closeDoors(); return; }
     if (id === 'ALARM') { this._alarm(); return; }
     if (id === 'PHONE') { this._phone(); return; }
-    if (id === '13') { this.requestFloor({ id: '13', label: '13', level: 13, name: 'Does Not Exist', anomaly: true }); return; }
-    const f = this.byId.get(id);
+    const f = id === '13' ? THIRTEEN : this.byId.get(id);
     if (f) this.requestFloor(f);
+    else this.hud.toast(`Floor ${id} did not load. Reload the page to try again.`);
   }
 
   requestFloor(f) {
-    if (this.state === 'moving' || this.state === 'finale') return;
-    if (f === this.current && !f.anomaly) {
-      this.openDoors();
-      return;
-    }
+    if (this.state === 'finale') return;
+    if (this.state === 'moving') { this._redirect(f); return; }
     // only ride if the player is inside the cab
     if (this.player.world !== this.cabWorld) return;
-    for (const id of Object.keys(this.cab.panel.buttons)) this.cab.panel.setLit(id, false);
-    this.cab.panel.setLit(f.id, true);
+    this._stopWaiting();
+    if (f === this.current) {
+      this._lightOnly(null);
+      this._afterClose = null;
+      if (this.state === 'closing') { this.state = 'opening'; this.doorDir = 1; }
+      else this.openDoors();
+      return;
+    }
+    this._lightOnly(f.id);
     this.target = f;
+    this.hud.coachDone('choose');
+    this._riding = true;
     if (this.state === 'closed') this._depart();
     else this.closeDoors(() => this._depart());
+  }
+
+  _lightOnly(id) { for (const k of Object.keys(this.cab.panel.buttons)) this.cab.panel.setLit(k, k === id); }
+
+  /** A different button pressed mid-ride: change course instead of ignoring it. */
+  _redirect(f) {
+    if (f === this.target || this._remoteCall) return;
+    this._lightOnly(f.id);
+    this.target = f;
+    if (f.anomaly) { this.player.extraOffset.y = 0; this._depart(); return; }
+    const from = { level: this._shownLevel ?? this._from.level };
+    this._from = from;
+    this.moveDur = this._rideTime(from, f);
+    this.moveT = 0.22 * this.moveDur; // already at speed
+    this.cab.display.set({ dir: Math.sign(f.level - from.level) || 1 });
+  }
+
+  _rideTime(from, to) { return THREE.MathUtils.clamp(2.6 + Math.abs((to.level ?? 0) - (from.level ?? 0)) * 0.11, 3.0, 7.0); }
+
+  /** Stand the player in the cab facing the doors, far enough back on narrow screens to see the button panel. */
+  seat() {
+    const narrow = this.player.camera.aspect < 0.8;
+    this.player.setWorld(this.cabWorld, new THREE.Vector3(0, 0, narrow ? 1.9 : 1.35), 0);
+    this.player.pitch = narrow ? -0.12 : 0;
+  }
+
+  /** On the way, or about to be: a floor was chosen and the player is along for the ride. */
+  get riding() { return (this.state === 'moving' && !this._remoteCall) || (this._riding && !!(this._afterClose || this._waiting)); }
+
+  /** Go to a floor from anywhere: step back into the cab first if needed. */
+  goTo(id) {
+    const p = this.player;
+    if (this.state === 'finale') return;
+    if (p.world === this.cabWorld) {
+      if (this.state !== 'moving' && this._doorwayBlocked()) this.seat();
+      this.press(id);
+    } else if (p.world.floor?.id !== id) this.hud.cut(() => { this.recall(); this.press(id); });
+  }
+
+  /** Put the player back in the cab at the floor they are on, facing the open doors. */
+  recall() {
+    const f = this.player.world.floor;
+    if (!f || this.state === 'finale') return;
+    this._stopWaiting();
+    this._afterClose = null;
+    this._remoteCall = false;
+    this.linkTo(f);
+    this.state = 'open'; this.doorDir = 1; this.doorRaw = 1;
+    this._lightOnly(null);
+    this.cab.display.set({ floor: f.label, name: f.name.toUpperCase(), dir: 0 });
+    const from = this.player.world;
+    this.seat();
+    this.player.onWorldChange?.(this.cabWorld, from);
   }
 
   /** Called from a landing's call button while the player stands on that floor. */
@@ -169,6 +252,8 @@ export class Elevator {
     if (this.state === 'finale' || this.state === 'moving') return;
     if (this.current === floor) { this.openDoors(); return; }
     // the cab travels here unseen
+    this._riding = false;
+    this._stopWaiting();
     floor.landing.setLantern(0.4);
     const go = () => {
       this.state = 'moving';
@@ -202,8 +287,7 @@ export class Elevator {
   _depart() {
     const f = this.target;
     if (f.anomaly) { this.state = 'finale'; this.finale.begin(); return; }
-    const dist = Math.abs((f.level ?? 0) - (this.current.level ?? 0));
-    this.moveDur = THREE.MathUtils.clamp(2.6 + dist * 0.11, 3.0, 7.0);
+    this.moveDur = this._rideTime(this.current, f);
     this.moveT = 0;
     this.state = 'moving';
     this._from = this.current;
@@ -225,7 +309,7 @@ export class Elevator {
     }
     f.landing && f.landing.setLantern(1);
     if (!this._remoteCall) {
-      this.visited.add(f.id);
+      this.visit(f.id);
       this.after(0.45, () => this.voice.announce(f.voice || f.id, this));
       this.hud.floorCard(f);
     }
@@ -233,12 +317,8 @@ export class Elevator {
     this.after(0.9, () => {
       this.cab.panel.setLit(f.id, false);
       this.openDoors();
-      if (this.onArrive) this.onArrive(f);
     });
     this.after(6, () => f.landing && f.landing.setLantern(0));
-    // reveal the floor that does not exist
-    const distinct = [...this.visited].filter((id) => id !== 'L').length;
-    if (!this.thirteenRevealed && distinct >= 3) this.after(9, () => this._setThirteenVisible(true, true));
   }
 
   revealThirteen() { if (!this.thirteenRevealed) this._setThirteenVisible(true, true); }
@@ -246,14 +326,15 @@ export class Elevator {
   _flicker(dur) { this._flickerT = dur; }
 
   _alarm() {
+    this.hud.toast('The alarm rings. Nobody answers.');
     const a = this.audio;
     if (!a.ready) return;
     const t = a.now;
     for (let i = 0; i < 10; i++) a.bell(this.speaker.node, { time: t + i * 0.09, freq: 2200, dur: 0.12, gain: 0.12, partials: [[1, 1], [2.4, 0.4]] });
-    this.hud.toast('The alarm rings. Nobody comes.');
   }
 
   _phone() {
+    this.after(3.1, () => this.voice.announce('phone', this));
     const a = this.audio;
     if (!a.ready) return;
     const t = a.now;
@@ -263,11 +344,22 @@ export class Elevator {
       g.gain.setValueAtTime(0.06, t + r * 1.5 + 0.9); g.gain.linearRampToValueAtTime(0, t + r * 1.5 + 0.95);
       o.connect(g).connect(this.speaker.node); o.start(t + r * 1.5); o.stop(t + r * 1.5 + 1);
     }
-    this.after(3.1, () => this.voice.announce('phone', this));
   }
 
   /** Run fn after `sec` seconds of simulation time (pauses, time scale and tests stay in sync). */
   after(sec, fn) { (this._timers ||= []).push({ at: (this._simT || 0) + sec, fn }); }
+
+  _stopWaiting() {
+    if (!this._waiting) return;
+    this._waiting = null;
+    this.hud.toast('');
+  }
+
+  _doorwayBlocked() {
+    const p = this.player;
+    if (p.world !== this.cabWorld) return this._riding; // leaving cancels nothing, but the cab never rides off empty
+    return (p.pos.z < CAB.front + 0.3 && Math.abs(p.pos.x) < CAB.doorW / 2 + 0.1);
+  }
 
   /* ---------------- per frame ---------------- */
   update(dt, t) {
@@ -278,11 +370,12 @@ export class Elevator {
     }
     // doors
     if (this.state === 'opening' || this.state === 'closing') {
-      // never close on the player standing in the doorway
-      if (this.state === 'closing' && this.player.world === this.cabWorld && this.player.pos.z < CAB.front + 0.3 && Math.abs(this.player.pos.x) < CAB.doorW / 2 + 0.1) {
+      // never close on the player: reopen, and remember the floor they asked for
+      if (this.state === 'closing' && this._doorwayBlocked()) {
         this.state = 'opening'; this.doorDir = 1;
+        this._waiting = this._afterClose; this._afterClose = null;
+        if (this._waiting) this.hud.toast(this.player.world === this.cabWorld ? 'Step back from the doorway so the doors can close.' : `Step inside to ride to ${floorInText(this.target)}.`, Infinity);
       }
-      if (this.state === 'closing' && this.player.world !== this.cabWorld) { this.state = 'opening'; this.doorDir = 1; }
       this.doorRaw = THREE.MathUtils.clamp(this.doorRaw + this.doorDir * dt / DOOR_TIME, 0, 1);
       if (this.doorRaw >= 1 && this.doorDir > 0) this.state = 'open';
       if (this.doorRaw <= 0 && this.doorDir < 0) {
@@ -291,6 +384,7 @@ export class Elevator {
         if (cb) cb();
       }
     }
+    if (this._waiting && this.state === 'open' && !this._doorwayBlocked()) { const go = this._waiting; this._stopWaiting(); this.closeDoors(go); }
     this.doorT = ease(this.doorRaw);
     this.cab.setDoors(this.doorT);
     for (const f of this.floors) {
@@ -312,6 +406,7 @@ export class Elevator {
         // tick the indicator through intermediate floors
         const a = this._from.level ?? 0, b = this.target.level ?? 0;
         const lvl = Math.round(a + (b - a) * THREE.MathUtils.smoothstep(p, 0.1, 0.9));
+        this._shownLevel = lvl;
         const lab = lvl === 1 ? 'L' : String(lvl === 0 ? (b > a ? 1 : -1) : lvl);
         this.cab.display.set({ floor: lab, name: '' });
       }
@@ -325,8 +420,11 @@ export class Elevator {
     // lights & panel
     let flick = 1;
     if (this._flickerT > 0) {
+      // hold each state long enough to stay under three flashes a second
       this._flickerT -= dt;
-      flick = Math.random() < 0.35 ? 0.15 : 1;
+      const slot = Math.floor(t / 0.18);
+      if (slot !== this._flickSlot) { this._flickSlot = slot; this._flick = this._flick === 1 && Math.random() < 0.7 ? 0.15 : 1; }
+      flick = settings.calm ? 1 : this._flick;
     }
     this.lightFlicker = flick;
     if (this.state !== 'finale') this.cab.setLightLevel(flick);

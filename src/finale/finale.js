@@ -3,6 +3,7 @@ import { CAB } from '../cab/cab.js';
 import { buildLattice, bakeGroup, K } from './lattice.js';
 import { skyDome, starField } from '../floors/common.js';
 import { elevatorChime, doorMotion, rideSound } from '../core/audio.js';
+import { settings } from '../core/settings.js';
 
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const smooth = (t) => t * t * (3 - 2 * t);
@@ -155,6 +156,8 @@ export class Finale {
     this.heroRide = rideSound(a, this.heroSrc.node);
   }
 
+  _glitch(v) { this.post.uniforms.uGlitch.value = settings.calm ? 0 : v; }
+
   /* ---------------- timeline helpers ---------------- */
   wait(s) { return new Promise((r) => this.waits.push({ at: this.time + s, r })); }
   tween(dur, fn) {
@@ -169,15 +172,14 @@ export class Finale {
     if (this.active) return;
     this.active = true;
     this.startAt = startAt || new URLSearchParams(location.search).get('finale') || 'ride';
-    this.run().catch((e) => { console.error('finale', e); this._reset(); });
+    this.run().catch((e) => { console.error('finale', e); this.skip(); });
   }
 
   async run() {
-    const E = this.elevator, a = this.audio, cab = this.cab, P = this.player, hud = this.hud;
-    const pr = window.__app ? window.__app.portals : null;
+    const E = this.elevator, P = this.player;
+    const pr = this._portals = window.__app ? window.__app.portals : null;
     E.state = 'finale';
     P.enabled = false; // no button presses during the sequence
-    hud.hide(true);
     const order = ['ride', 'tunnel', 'unfold', 'zoom'];
     const from = Math.max(0, order.indexOf(this.startAt));
     if (from <= 0) await this._ride();
@@ -199,7 +201,7 @@ export class Finale {
     cab.display.set({ floor: '13' });
     await this.wait(1.6);
     cab.display.set({ glitch: 1 });
-    this.post.uniforms.uGlitch.value = 0.25;
+    this._glitch(0.25);
     E._flicker(1.2);
     await this.wait(1.3);
     // hard stop + blackout
@@ -209,7 +211,7 @@ export class Finale {
       this._tapeStop();
     }
     P.shake = 3;
-    this.post.uniforms.uGlitch.value = 0.0;
+    this._glitch(0.0);
     cab.setLightLevel(0);
     cab.display.set({ mode: 'off' });
     this._lightsOff = true;
@@ -217,11 +219,11 @@ export class Finale {
     // emergency light + the voice
     this._emergency = 1;
     this.voice.announce('13b', E);
-    this.post.uniforms.uGlitch.value = 0.7;
+    this._glitch(0.7);
     await this.wait(0.35);
-    this.post.uniforms.uGlitch.value = 0.15;
+    this._glitch(0.15);
     await this.wait(2.2);
-    this.post.uniforms.uGlitch.value = 0;
+    this._glitch(0);
   }
 
   async _tunnel(pr) {
@@ -327,8 +329,9 @@ export class Finale {
   }
 
   async _zoomAndReturn() {
-    const E = this.elevator, a = this.audio, cab = this.cab, P = this.player, hud = this.hud;
+    const E = this.elevator, a = this.audio, cab = this.cab, P = this.player;
     // ---- 4. the Droste zoom ----
+    if (settings.calm) return this._stillView();
     const eye = this.camera.matrixWorld.clone();
     P.cinematic = eye.clone();
     this.cinematic = true;
@@ -386,16 +389,7 @@ export class Finale {
       const e = ease(k);
       P.cinematic.compose(p1.clone().lerp(p0, e), q1.clone().slerp(q0, e), new THREE.Vector3(1, 1, 1));
     });
-    // return the cab to the scene root
-    this.cabWorld.scene.add(cab.root);
-    cab.root.position.set(0, 0, 0);
-    cab.root.scale.set(1, 1, 1);
-    this.cinematic = false;
-    P.cinematic = null;
-    P.lookEnabled = true;
-    cab.lights.key.distance = 6; cab.lights.fill.distance = 5;
-    cab.setLightLevel(0.85);
-    this.levels[0].visible = false;
+    this._leaveZoom();
 
     // ---- 5. fold back up and return to the lobby ----
     if (a.ready) this._groan(0.6);
@@ -406,47 +400,126 @@ export class Finale {
       this.hemi.intensity = u * 0.45; this.moon.intensity = u * 0.6; this.warm.intensity = u * 0.5;
     });
     if (a.ready) this._clang(0.7);
-    this.root.visible = false;
-    this.cabWorld.scene.fog.density = 0;
-    this.bloomOverride = null;
-    this.exposureOverride = null;
+    this._restore();
     await this.wait(1.2);
-    this._reset();
-    const lobby = this.floors.find((f) => f.id === 'L') || this.floors[0];
-    E.linkTo(lobby);
-    E.target = lobby;
-    cab.display.set({ floor: lobby.label, name: lobby.name.toUpperCase(), dir: 0, glitch: 0, mode: 'normal' });
+    this._land();
     if (a.ready) elevatorChime(a, E.speaker.node);
-    hud.setLocation(lobby);
     await this.wait(0.6);
     this.voice.announce('13e', E);
     await this.wait(2.2);
+    this._open();
+  }
+
+  /** Reduced motion: the same view of the building from outside, without the camera travelling through it. */
+  async _stillView() {
+    const { elevator: E, cab, player: P, hud } = this;
+    const eye = this.camera.matrixWorld.clone();
+    const cut = async (fn) => { hud.curtain.classList.add('on'); await this.wait(0.5); fn(); hud.curtain.classList.remove('on'); };
+    await cut(() => {
+      this.cinematic = true;
+      this.levels[1].userData.content.add(cab.root);
+      this.levels[0].visible = true;
+      P.lookEnabled = false;
+      this.zoom = 0.5;
+      const pos = new THREE.Vector3(0, 9.5 * Math.sin(0.62), CAB.D / 2 + 9.5 * Math.cos(0.62));
+      P.cinematic = new THREE.Matrix4().lookAt(pos, C.clone().add(new THREE.Vector3(0, 0.4, -0.6)), new THREE.Vector3(0, 1, 0)).setPosition(pos);
+    });
+    await this.wait(1.5);
+    this.voice.announce('13d', E);
+    await this.wait(8);
+    await cut(() => { P.cinematic = eye; this._restore(); });
+    await this.wait(1.2);
+    this._land();
+    if (this.audio.ready) elevatorChime(this.audio, E.speaker.node);
+    this.voice.announce('13e', E);
+    await this.wait(2.8);
+    this._open();
+  }
+
+  /** Put the cab back at the scene root after the zoom. */
+  _leaveZoom() {
+    const { cab, player: P } = this;
+    this.cabWorld.scene.add(cab.root);
+    cab.root.position.set(0, 0, 0);
+    cab.root.scale.set(1, 1, 1);
+    this.zoom = 0;
+    this.cinematic = false;
+    P.cinematic = null;
+    P.lookEnabled = true;
+    cab.setLightLevel(0.85);
+    this.levels[0].visible = false;
+    this._showCab(true);
+    cab.lights.key.distance = 6; cab.lights.fill.distance = 5;
+  }
+
+  /** Undo everything the sequence changed. Safe to call from any point in it. */
+  _restore() {
+    const { elevator: E, cab, cabWorld, post } = this;
+    this._leaveZoom();
+    this.unfold = 0;
+    cab.setUnfold(0);
+    this.root.visible = false;
+    if (this.hero) { this.hero.visible = false; this.heroLight.intensity = 0; }
+    this.hemi.intensity = this.moon.intensity = this.warm.intensity = 0;
+    cabWorld.scene.fog.density = 0;
+    cabWorld.scene.environmentIntensity = 0.22;
+    this.bloomOverride = this.exposureOverride = null;
+    E.selfPortal.enabled = () => false;
+    E.cabPortal.maxDepth = 3;
+    if (this._portals && this._savedDepth) this._portals.maxDepth = this._savedDepth;
+    this._emergency = 0; this._lightsOff = false;
+    cab.lights.fill.color.set(0xffe2c0);
+    cab.setLightLevel(1);
+    post.uniforms.uGlitch.value = 0;
+    post.uniforms.uTint.value.setRGB(1, 1, 1);
+    this.player.shake = 0;
+    if (this.audio.ready) {
+      E.ride.setSpeed(0);
+      this.heroRide.setSpeed(0);
+      this._pad(false);
+      this._shepardStop();
+    }
+  }
+
+  /** Back at the lobby, doors still closed. */
+  _land() {
+    const { elevator: E, player: P } = this;
+    const lobby = E.byId.get('L') || this.floors[0];
+    E.doorRaw = 0;
+    E.linkTo(lobby);
+    E.target = lobby;
+    E.cab.display.set({ floor: lobby.label, name: lobby.name.toUpperCase(), dir: 0, glitch: 0, mode: 'normal' });
+    E.cab.panel.setLit('13', false);
+    this.active = false;
+    P.enabled = true; P.moveEnabled = true; P.extraOffset.y = 0;
+    this._detune(this._det || 0, 0, 1.5);
+    if (this.audio.ready) E.muzak.setLevel(0.42, 2);
+  }
+
+  _open() {
+    const E = this.elevator;
     E.state = 'closed';
     E.openDoors();
-    hud.toast('You have seen the whole building. Every button still works.');
+    E.visit('13');
+    const left = E.directory().filter((f) => !f.visited).length;
+    this.hud.toast(left ? `You found floor 13. ${left} ${left === 1 ? 'floor' : 'floors'} left to visit.` : 'You found floor 13. You have now visited every floor.', 9000);
+  }
+
+  /** Leave the sequence early. Pending waits and tweens are dropped, so the timeline never resumes. */
+  skip() {
+    if (!this.active) return;
+    this.waits.length = 0;
+    this.tweens = [];
+    this.voice.stop();
+    this._restore();
+    this._land();
+    this._open();
   }
 
   /** Hide or show our cab's geometry; its lights stay in the scene so no shader ever recompiles. */
   _showCab(on) {
     const lightsGroup = this.cab.lights.key.parent;
     for (const c of this.cab.root.children) if (c !== lightsGroup) c.visible = on;
-  }
-
-  _reset() {
-    const E = this.elevator, P = this.player;
-    this._showCab(true);
-    this.cab.lights.key.distance = 6; this.cab.lights.fill.distance = 5;
-    this.cabWorld.scene.environmentIntensity = 0.22;
-    if (this.hero) { this.hero.visible = false; this.heroLight.intensity = 0; }
-    this.active = false;
-    P.enabled = true; P.moveEnabled = true; P.lookEnabled = true; P.cinematic = null;
-    this.hud.hide(false);
-    this._detune(this._det || 0, 0, 1.5);
-    if (this.audio.ready) { E.muzak.setLevel(0.42, 2); }
-    this.cab.setLightLevel(1);
-    this.post.uniforms.uGlitch.value = 0;
-    this.post.uniforms.uTint.value.setRGB(1, 1, 1);
-    E.cab.panel.setLit('13', false);
   }
 
   /* ---------------- per frame ---------------- */
@@ -465,7 +538,7 @@ export class Finale {
     const cab = this.cab;
     // emergency strobe
     if (this._emergency) {
-      const pulse = 0.5 + 0.5 * Math.sin(t * 5);
+      const pulse = settings.calm ? 0.5 : 0.5 + 0.5 * Math.sin(t * 5);
       cab.lights.fill.color.setRGB(1, 0.08, 0.04);
       cab.lights.fill.intensity = 0.25 + pulse * 0.5;
       this.post.uniforms.uTint.value.setRGB(1, 0.75, 0.72);
@@ -473,7 +546,7 @@ export class Finale {
       cab.lights.fill.color.set(0xffe2c0);
       this.post.uniforms.uTint.value.setRGB(1, 1, 1);
     }
-    if (this._lightsOff && !this._emergency) cab.setLightLevel(Math.random() < 0.03 ? 0.2 : 0);
+    if (this._lightsOff && !this._emergency) cab.setLightLevel(0);
 
     if (this.root.visible) {
       this.lattice.update(t);

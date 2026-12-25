@@ -397,7 +397,7 @@ export function buildCab({ decay = 0, seed = 1 } = {}) {
     },
     setLightLevel(k) {
       key.intensity = 2.2 * k; fill.intensity = 1.1 * k; hemi.intensity = 0.18 * Math.max(k, 0.1);
-      diffuserMat.emissiveIntensity = 2.4 * k; downlightMat.emissiveIntensity = 6 * k;
+      diffuserMat.emissiveIntensity = 0.95 * k; downlightMat.emissiveIntensity = 6 * k;
     },
     /** 0 = assembled, 1 = fully unfolded flat. Staged: ceiling flaps, then walls. */
     unfold: 0,
@@ -421,6 +421,22 @@ export function buildCab({ decay = 0, seed = 1 } = {}) {
 
 /* ------------------------------------------------------------------ */
 
+/** Numbers for floors; drawn symbols for the rest, so they look the same on every device. */
+function buttonTexture(id) {
+  const icon = {
+    OPEN: ['M46 48 16 128l30 80z', 'M210 48l30 80-30 80z', 'M112 40h32v176h-32z'],
+    CLOSE: ['M20 48l64 80-64 80z', 'M236 48l-64 80 64 80z', 'M112 40h32v176h-32z'],
+    ALARM: ['M128 30c-42 0-66 32-66 74v48l-22 32h176l-22-32v-48c0-42-24-74-66-74z', 'M100 198h56a28 28 0 0 1-56 0z'],
+    PHONE: ['M84 34 48 48c-14 6-18 20-14 36 18 70 68 120 138 138 16 4 30 0 36-14l14-36-52-32-24 24c-28-12-42-26-54-54l24-24z'],
+  }[id];
+  if (!icon) return labelTexture(id, { size: 256, fontScale: id.length > 1 ? 0.68 : 0.82, color: '#ffffff', weight: 800 });
+  const c = canvas(256, 256), ctx = c.getContext('2d');
+  ctx.translate(38, 38); ctx.scale(0.7, 0.7);
+  ctx.fillStyle = '#ffffff';
+  for (const d of icon) ctx.fill(new Path2D(d));
+  return toTexture(c);
+}
+
 function buildPanel({ decay, mats, rand }) {
   const group = new THREE.Group();
   const plateW = 0.3, plateH = 0.76;
@@ -435,11 +451,11 @@ function buildPanel({ decay, mats, rand }) {
   const buttons = {};
   const colX = [-0.062, 0.062];
   const rowY0 = 0.285, rowStep = -0.092;
-  const capGeo = new THREE.CylinderGeometry(0.026, 0.026, 0.012, 40);
+  const capGeo = new THREE.CylinderGeometry(0.033, 0.033, 0.012, 48);
   capGeo.rotateX(Math.PI / 2);
-  const bezelGeo = new THREE.TorusGeometry(0.031, 0.0045, 12, 48);
-  const ringGeo = new THREE.RingGeometry(0.0268, 0.0302, 48);
-  const labelGeo = new THREE.PlaneGeometry(0.04, 0.04);
+  const bezelGeo = new THREE.TorusGeometry(0.0385, 0.004, 12, 48);
+  const ringGeo = new THREE.RingGeometry(0.0338, 0.0378, 48);
+  const labelGeo = new THREE.PlaneGeometry(0.056, 0.056);
 
   BUTTON_LAYOUT.forEach((row, ri) => {
     row.forEach((id, ci) => {
@@ -465,33 +481,25 @@ function buildPanel({ decay, mats, rand }) {
       const ring = new THREE.Mesh(ringGeo, ringMat);
       ring.position.z = 0.002;
       g.add(ring);
-      const capMat = new THREE.MeshPhysicalMaterial({ color: decay > 0 ? 0x6b665d : 0xd8d8dc, metalness: 1, roughness: decay > 0 ? 0.7 : 0.28 });
+      // pale enamel caps with black numbers: readable from the doors and in every floor's light
+      const capMat = decay > 0
+        ? new THREE.MeshPhysicalMaterial({ color: 0x6b665d, metalness: 1, roughness: 0.7 })
+        : new THREE.MeshPhysicalMaterial({ color: 0xf2eee6, metalness: 0, roughness: 0.55, emissive: new THREE.Color(1.0, 0.62, 0.2), emissiveIntensity: 0 });
       const cap = new THREE.Mesh(capGeo, capMat);
       cap.position.z = 0.006;
       g.add(cap);
-      let text = id, size = 0.66, font = FONT_DISPLAY;
-      if (id === 'OPEN') text = '◀ ▶';
-      if (id === 'CLOSE') text = '▶ ◀';
-      if (id === 'ALARM') text = '🔔︎';
-      if (id === 'PHONE') text = '☎︎';
-      if (id === '-3') size = 0.5;
-      if (id.length >= 2 && !['-3'].includes(id)) size = 0.56;
-      if (id === 'OPEN' || id === 'CLOSE') size = 0.3;
-      if (id === 'ALARM' || id === 'PHONE') size = 0.44;
       const labelMat = new THREE.MeshStandardMaterial({
-        map: labelTexture(text, { size: 256, fontScale: size, color: '#ffffff', weight: 800, font }),
-        transparent: true, depthWrite: false, color: decay > 0 ? 0x2a2723 : 0x1d1d20, emissive: new THREE.Color(1.0, 0.82, 0.6), emissiveIntensity: 0, roughness: 0.6,
+        map: buttonTexture(id), transparent: true, depthWrite: false, color: decay > 0 ? 0x2a2723 : 0x000000, roughness: 0.9,
       });
-      labelMat.emissiveMap = labelMat.map;
       const label = new THREE.Mesh(labelGeo, labelMat);
       label.position.z = 0.0122;
       g.add(label);
       // hit target slightly larger than the cap
-      const hit = new THREE.Mesh(new THREE.CircleGeometry(0.04, 16), new THREE.MeshBasicMaterial({ visible: false }));
+      const hit = new THREE.Mesh(new THREE.CircleGeometry(0.045, 20), new THREE.MeshBasicMaterial({ visible: false }));
       hit.position.z = 0.014;
       g.add(hit);
       const special = id === 'ALARM' || id === 'ALARM';
-      buttons[id] = { id, group: g, cap, ring, ringMat, label, labelMat, hit, lit: 0, target: 0, press: 0, hidden: false, special };
+      buttons[id] = { id, group: g, cap, capMat, ring, ringMat, label, hit, lit: 0, target: 0, press: 0, hidden: false, special };
     });
   });
 
@@ -500,7 +508,7 @@ function buildPanel({ decay, mats, rand }) {
   for (const b of Object.values(buttons)) {
     for (let i = 0; i < 3; i++) {
       const d = new THREE.Mesh(dotGeo, mats.steelMat);
-      d.position.set(b.group.position.x + (b.group.position.x < 0 ? -0.042 : 0.042), b.group.position.y + 0.008 - i * 0.006, 0.0135);
+      d.position.set(b.group.position.x + (b.group.position.x < 0 ? -0.052 : 0.052), b.group.position.y + 0.008 - i * 0.006, 0.0135);
       group.add(d);
     }
   }
@@ -515,7 +523,7 @@ function buildPanel({ decay, mats, rand }) {
         b.press = Math.max(0, b.press - dt * 5);
         const e = b.lit * flicker;
         b.ringMat.emissiveIntensity = e * 5.0 + (b.hover ? 0.6 : 0);
-        b.labelMat.emissiveIntensity = e * 2.6;
+        b.capMat.emissiveIntensity = decay > 0 ? 0 : e * 0.9;
         b.cap.position.z = 0.006 - Math.sin(Math.min(1, b.press) * Math.PI) * 0.004;
         b.label.position.z = b.cap.position.z + 0.0062;
       }
@@ -531,20 +539,16 @@ function buildDisplay({ decay, mats }) {
   bezel.position.z = 0.007;
   group.add(bezel);
   const dm = new DotMatrix({ cols: 120, rows: 30, dot: 8, on: decay > 0 ? '#5a3a14' : '#ffb547' });
-  const screen = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({
-    map: dm.texture, emissiveMap: dm.texture, emissive: new THREE.Color(1, 1, 1), emissiveIntensity: decay > 0 ? 0.25 : 1.9, color: 0x000000, roughness: 0.3,
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({
+    map: dm.texture, color: new THREE.Color().setScalar(decay > 0 ? 0.25 : 2.2), // unlit, so the ceiling light can't wash it out
   }));
   screen.position.z = 0.0145;
   group.add(screen);
-  const glass = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshPhysicalMaterial({ color: 0x000000, roughness: 0.04, transparent: true, opacity: 0.25, clearcoat: 1, depthWrite: false }));
-  glass.position.z = 0.0152;
-  group.add(glass);
 
-  const state = { floor: 'L', dir: 0, name: '', scroll: 0, mode: 'normal', glitch: 0 };
+  const state = { floor: 'L', dir: 0, name: '', mode: 'normal', glitch: 0 };
   function render(t) {
     const arrowPhase = Math.floor(t * 3) % 3;
-    const nameKey = state.name ? Math.floor(state.scroll) : 0;
-    const key = `${state.floor}|${state.dir}|${arrowPhase}|${state.name}|${nameKey}|${state.mode}|${state.glitch > 0 ? Math.floor(t * 20) : 0}`;
+    const key = `${state.floor}|${state.dir}|${arrowPhase}|${state.name}|${state.mode}|${state.glitch > 0 ? Math.floor(t * 20) : 0}`;
     dm.draw(key, (ctx, cols, rows) => {
       if (state.mode === 'off') return;
       // arrow (animated chevrons)
@@ -569,29 +573,29 @@ function buildDisplay({ decay, mats }) {
         f = opts[Math.floor(Math.random() * opts.length)];
       }
       ctx.fillText(f, 36, 26);
-      // name (scrolls if long)
       if (state.name) {
+        // the whole name at once, on as many lines as it needs
         ctx.textAlign = 'left';
-        ctx.font = `700 12px ${FONT_DISPLAY}`;
-        const tw = ctx.measureText(state.name).width;
-        const avail = cols - 62;
-        let x = 60;
-        if (tw > avail) {
-          const span = tw + 30;
-          x = 60 - (Math.floor(state.scroll) % span);
-          ctx.save();
-          ctx.beginPath(); ctx.rect(58, 0, cols - 58, rows); ctx.clip();
-          ctx.fillText(state.name, x, 19);
-          ctx.fillText(state.name, x + span, 19);
-          ctx.restore();
-        } else ctx.fillText(state.name, x, 19);
+        const x = 58, avail = cols - x - 1;
+        for (let size = 13; size >= 7; size--) {
+          ctx.font = `800 ${size}px ${FONT_DISPLAY}`;
+          const lines = [];
+          for (const word of state.name.split(' ')) {
+            const joined = lines.length ? `${lines[lines.length - 1]} ${word}` : word;
+            if (lines.length && ctx.measureText(joined).width <= avail) lines[lines.length - 1] = joined; else lines.push(word);
+          }
+          const step = size * 0.92;
+          if (size > 7 && (lines.length * step > rows - 2 || lines.some((l) => ctx.measureText(l).width > avail))) continue;
+          lines.forEach((l, i) => ctx.fillText(l, x, rows / 2 + size * 0.36 + (i - (lines.length - 1) / 2) * step));
+          break;
+        }
       }
     });
   }
   return {
     group, state, dm,
     set(o) { Object.assign(state, o); },
-    update(dt, t) { state.scroll += dt * 14; render(t); },
+    update(dt, t) { render(t); },
   };
 }
 
