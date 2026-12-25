@@ -6,8 +6,8 @@ import { clipShader } from '../floors/common.js';
 
 /**
  * The impossible building: a self-similar lattice of elevator shafts with cabs riding in
- * every direction. One unit of the lattice surrounds an (unfolded) cab; each unit sits on
- * the floor of a cab K times larger, forever.
+ * every direction and landings whose doors stand open onto the other floors. One unit of the
+ * lattice surrounds an (unfolded) cab; each unit sits on the floor of a cab K times larger, forever.
  */
 export const K = 60; // self-similarity factor between levels
 
@@ -81,15 +81,101 @@ function cabGlowTexture() {
   return toTexture(c, { srgb: false });
 }
 
-export function buildLattice({ seed = 13, camAzimuth = 0, wedge = 0.5, hero = null } = {}) {
+/* ---------- light: every girder is lit by the lamp or doorway nearest to it and by the cabs in its shaft ---------- */
+
+const LIT_VERTEX_PARS = /* glsl */`
+  attribute vec4 aLamp; attribute vec3 aLampC; attribute vec2 aCabs;
+  uniform sampler2D uCabTex;
+  varying vec3 vAt, vLampC; varying vec4 vLamp; varying vec3 vCab, vCabC;`;
+const LIT_VERTEX = /* glsl */`
+  vAt = (instanceMatrix * vec4(transformed, 1.0)).xyz; vLamp = aLamp; vLampC = aLampC;
+  vCab = vCabC = vec3(0.0);
+  if (aCabs.x >= 0.0) {
+    vec3 mid = (instanceMatrix * vec4(0.0, 0.5, 0.0, 1.0)).xyz;
+    vec3 a = texelFetch(uCabTex, ivec2(int(aCabs.x), 0), 0).xyz, b = texelFetch(uCabTex, ivec2(int(aCabs.y), 0), 0).xyz;
+    bool first = distance(a, mid) < distance(b, mid);
+    vCab = first ? a : b;
+    vCabC = texelFetch(uCabTex, ivec2(int(first ? aCabs.x : aCabs.y), 1), 0).rgb;
+  }`;
+const LIT_FRAGMENT_PARS = /* glsl */`
+  varying vec3 vAt, vLampC; varying vec4 vLamp; varying vec3 vCab, vCabC;
+  vec3 near(vec3 at, vec3 color, float soft, vec3 n) { // a lamp's light, in the lattice's own units so every scale of it looks alike
+    vec3 d = at - vAt; float d2 = dot(d, d);
+    return color * (0.15 + 0.85 * saturate(dot(n, d * inversesqrt(d2)))) / (d2 + soft);
+  }`;
+const LIT_FRAGMENT = /* glsl */`
+  {
+    vec3 n = inverseTransformDirection(geometryNormal, viewMatrix);
+    vec3 e = near(vLamp.xyz, vLampC, 0.12, n) + near(vCab, vCabC, 1.6, n);
+    reflectedLight.directDiffuse += e * BRDF_Lambert(material.diffuseContribution);
+  }`;
+
+function litMaterial(params, uniforms) {
+  const m = new THREE.MeshStandardMaterial(params);
+  m.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, uniforms);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>${LIT_VERTEX_PARS}`).replace('#include <project_vertex>', `#include <project_vertex>${LIT_VERTEX}`);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>${LIT_FRAGMENT_PARS}`)
+      .replace('#include <lights_fragment_end>', `${LIT_FRAGMENT}\n#include <lights_fragment_end>`);
+  };
+  m.customProgramCacheKey = () => 'lattice-lit';
+  return m;
+}
+
+/* ---------- parts, one unit in metres ---------- */
+
+const boxes = (list) => mergeGeometries(list.map(([w, h, d, x, y, z]) => new THREE.BoxGeometry(w, h, d).translate(x, y, z)), false);
+/** A landing on the outside of a shaft: origin at the foot of its door, +z points away from the shaft. */
+const landingGeometry = () => boxes([
+  [2.7, 0.1, 1.3, 0, -0.05, 0.7], [2.78, 0.2, 0.05, 0, -0.08, 1.36],
+  [0.14, 2.52, 0.18, -0.65, 1.26, 0.08], [0.14, 2.52, 0.18, 0.65, 1.26, 0.08], [1.44, 0.22, 0.18, 0, 2.45, 0.08],
+  [0.66, 2.7, 0.05, -1.03, 1.35, 0.02], [0.66, 2.7, 0.05, 1.03, 1.35, 0.02], [2.72, 0.12, 0.3, 0, 2.7, 0.12],
+  ...[-1.32, 1.32].flatMap((x) => [[0.04, 1.0, 0.04, x, 0.5, 1.3], [0.04, 1.0, 0.04, x, 0.5, 0.12], [0.03, 0.03, 1.2, x, 1.0, 0.7], [0.02, 0.02, 1.2, x, 0.55, 0.7]]),
+  [2.66, 0.03, 0.03, 0, 1.0, 1.3], [2.66, 0.02, 0.02, 0, 0.55, 1.3],
+  [0.08, 0.1, 1.2, -1.1, -0.15, 0.66], [0.08, 0.1, 1.2, 1.1, -0.15, 0.66],
+]);
+/** The frame a cab hangs in. */
+const slingGeometry = () => boxes([
+  [0.09, 3.0, 0.2, -1.06, 1.34, 0], [0.09, 3.0, 0.2, 1.06, 1.34, 0], [2.3, 0.2, 0.24, 0, 2.78, 0], [2.3, 0.14, 0.24, 0, -0.1, 0],
+  [0.3, 0.24, 0.3, 0, 2.98, 0], [1.9, 0.03, 0.03, 0, 2.95, 1.0], [1.9, 0.03, 0.03, 0, 2.95, -1.0], [0.03, 0.03, 2.0, 0.95, 2.95, 0], [0.03, 0.03, 2.0, -0.95, 2.95, 0],
+  ...[-0.95, 0.95].flatMap((x) => [-1.0, 1.0].map((z) => [0.03, 0.5, 0.03, x, 2.7, z])),
+]);
+
+/** Soft balls of light in the haze. Sizes are in lattice units. */
+const glowMaterial = (uniforms) => clipShader({
+  uniforms,
+  vertexShader: /* glsl */`
+    attribute vec4 aGlow; uniform float uHeight, uFog; varying vec3 vC;
+    void main() {
+      vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+      // @clip
+      float scale = length(modelMatrix[0].xyz), z = -mvPosition.z;
+      gl_Position = projectionMatrix * mvPosition;
+      gl_PointSize = clamp(aGlow.w * scale * projectionMatrix[1][1] * uHeight / z, 0.0, 420.0);
+      vC = aGlow.rgb * exp(-pow(uFog * z, 2.0)) * smoothstep(0.6, 3.0, z / scale);
+    }`,
+  fragmentShader: /* glsl */`
+    varying vec3 vC;
+    void main() {
+      float d = length(gl_PointCoord - 0.5) * 2.0, soft = smoothstep(1.0, 0.0, d);
+      gl_FragColor = vec4(vC * (soft * soft * soft * 0.16 + smoothstep(0.05, 0.02, d) * 7.0), 1.0);
+    }`,
+  transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+});
+
+// the average light of each picture in assets/finale/doors.webp, brightened: what its doorway throws on the steel around it
+const DOORS = [[1, 0.64, 0.34], [1, 0.83, 0.31], [0.3, 0.85, 1], [1, 0.47, 0.41], [0.55, 0.52, 1], [1, 0.7, 0.52], [0.4, 0.95, 0.72]].map((c) => new THREE.Color(...c));
+const LAMP = new THREE.Color(1.0, 0.62, 0.3);
+
+/** `doors`: one texture, a row of upright pictures, each the view through one floor's doors. */
+export function buildLattice({ doors, seed = 13, camAzimuth = 0, wedge = 0.5, hero = null } = {}) {
   const rand = mulberry32(seed);
-  const group = new THREE.Group();
-  group.name = 'lattice';
 
   /* ---------- girder shafts (one instanced mesh of beams) ---------- */
   const beams = [];
-  const shafts = [];
-  const addBeam = (a, b, t = 0.12) => beams.push([a.clone(), b.clone(), t]);
+  const shafts = [], lamps = [], landings = [];
+  let shaft = null; // the one being built
+  const addBeam = (a, b, t = 0.12) => beams.push([a.clone(), b.clone(), t, shaft]);
   const rIn = 7, rOut = 52;
   // keep the central chimney above the cab clear (the camera rises through it)
   // a clear wedge toward the camera azimuth so the pull-back never flies through girders
@@ -120,8 +206,9 @@ export function buildLattice({ seed = 13, camAzimuth = 0, wedge = 0.5, hero = nu
     const rot = rand() * Math.PI;
     const corner = (cx, cz, y) => new THREE.Vector3(x + Math.cos(rot) * cx - Math.sin(rot) * cz, y, z + Math.sin(rot) * cx + Math.cos(rot) * cz);
     const cs = [[-half, -half], [half, -half], [half, half], [-half, half]];
-    for (const [cx, cz] of cs) addBeam(corner(cx, cz, 0), corner(cx, cz, h), 0.16);
     const step = 3.2;
+    shaft = { kind: 'v', x, z, h, rot, w, cabs: [] };
+    for (const [cx, cz] of cs) for (let y = 0; y < h; y += step) addBeam(corner(cx, cz, y), corner(cx, cz, Math.min(h, y + step)), 0.16);
     for (let y = step; y <= h; y += step) {
       for (let k = 0; k < 4; k++) {
         const [ax, az] = cs[k], [bx, bz] = cs[(k + 1) % 4];
@@ -129,7 +216,19 @@ export function buildLattice({ seed = 13, camAzimuth = 0, wedge = 0.5, hero = nu
         if (k % 2 === 0) addBeam(corner(ax, az, y - step), corner(bx, bz, y), 0.06);
       }
     }
-    shafts.push({ kind: 'v', x, z, h, rot, w });
+    // landings, mostly on the side that faces the middle, each with its doors open onto one of the floors
+    const out = [[0, -1], [1, 0], [0, 1], [-1, 0]].map(([lx, lz]) => new THREE.Vector3(Math.cos(rot) * lx - Math.sin(rot) * lz, 0, Math.sin(rot) * lx + Math.cos(rot) * lz));
+    const facing = [...out].sort((a, b) => (a.x * x + a.z * z) - (b.x * x + b.z * z));
+    for (let y = step; y < h - 2; y += step) {
+      if (rand() > (r < 26 ? 0.5 : 0.3)) continue;
+      const n = facing[rand() < 0.7 ? 0 : 1], at = new THREE.Vector3(x, y, z).addScaledVector(n, half + 0.06), far = at.clone().addScaledVector(n, 1.4);
+      if (Math.hypot(far.x, far.z) < rIn - 1 || !angOk(far.x, far.z) || !heroOk(far.x, far.z)) continue;
+      const floor = Math.floor(rand() * DOORS.length), door = at.clone().addScaledVector(n, 0.55); door.y += 1.25;
+      landings.push({ m: new THREE.Matrix4().makeRotationY(Math.atan2(n.x, n.z)).setPosition(at), floor, door });
+      lamps.push({ p: door, c: DOORS[floor], k: 6.5, glow: 0.8, size: 5 });
+    }
+    for (let y = step; y < h; y += step * (2 + Math.floor(rand() * 3))) lamps.push({ p: corner(half + 0.16, 0, y), c: LAMP, k: 4, glow: 1, size: 2.6 });
+    shafts.push(shaft);
   }
   // horizontal shafts bridging pairs of vertical shafts (cabs ride sideways)
   for (let i = 0; i < 22; i++) {
@@ -138,6 +237,7 @@ export function buildLattice({ seed = 13, camAzimuth = 0, wedge = 0.5, hero = nu
     const y = 6 + rand() * Math.min(a.h, b.h) * 0.8;
     const A = new THREE.Vector3(a.x, y, a.z), B = new THREE.Vector3(b.x, y, b.z);
     if (A.distanceTo(B) > 34 || A.distanceTo(B) < 6 || !segClear(A, B)) continue;
+    shaft = { kind: 'h', A, B, y, cabs: [] };
     const dir = B.clone().sub(A).normalize();
     const side = new THREE.Vector3().crossVectors(dir, UP).multiplyScalar(1.35);
     for (const s of [-1, 1]) for (const yy of [-1.35, 1.35]) {
@@ -149,7 +249,7 @@ export function buildLattice({ seed = 13, camAzimuth = 0, wedge = 0.5, hero = nu
       addBeam(P.clone().add(side).setY(y - 1.35), P.clone().add(side).setY(y + 1.35), 0.07);
       addBeam(P.clone().sub(side).setY(y - 1.35), P.clone().sub(side).setY(y + 1.35), 0.07);
     }
-    shafts.push({ kind: 'h', A, B, y });
+    shafts.push(shaft);
   }
   // a few impossible tilted shafts
   for (let i = 0; i < 8; i++) {
@@ -160,10 +260,11 @@ export function buildLattice({ seed = 13, camAzimuth = 0, wedge = 0.5, hero = nu
     const B = A.clone().addScaledVector(dir, 14 + rand() * 14);
     if (B.y < 2) continue;
     if (Math.hypot(B.x, B.z) < rIn + 1 || !segClear(A, B)) continue;
+    shaft = { kind: 'h', A, B, y: A.y, tilted: true, cabs: [] };
     const side = new THREE.Vector3().crossVectors(dir, UP).normalize().multiplyScalar(1.3);
     const up2 = new THREE.Vector3().crossVectors(side, dir).normalize().multiplyScalar(1.3);
     for (const s of [-1, 1]) for (const u of [-1, 1]) addBeam(A.clone().addScaledVector(side, s).addScaledVector(up2, u), B.clone().addScaledVector(side, s).addScaledVector(up2, u), 0.1);
-    shafts.push({ kind: 'h', A, B, y: A.y, tilted: true });
+    shafts.push(shaft);
   }
 
   // the hero shaft: a clean, open-fronted shaft beside the player where a copy of their cab arrives
@@ -171,7 +272,9 @@ export function buildLattice({ seed = 13, camAzimuth = 0, wedge = 0.5, hero = nu
     const { x, z, rot } = hero, half = 1.42, h = 64;
     const corner = (cx, cz, y) => new THREE.Vector3(x + Math.cos(rot) * cx + Math.sin(rot) * cz, y, z - Math.sin(rot) * cx + Math.cos(rot) * cz);
     const cs = [[-half, -half], [half, -half], [half, half], [-half, half]]; // local -z face looks at the player
-    for (const [cx, cz] of cs) addBeam(corner(cx, cz, -0.02), corner(cx, cz, h), 0.17);
+    shaft = { kind: 'hero', x, z, h, rot, w: half * 2, cabs: [] };
+    for (const [cx, cz] of cs) for (let y = -0.02; y < h; y += 3.2) addBeam(corner(cx, cz, y), corner(cx, cz, Math.min(h, y + 3.2)), 0.17);
+    for (let y = 12.55; y < h; y += 9.6) lamps.push({ p: corner(half + 0.16, 0, y), c: LAMP, k: 4, glow: 1, size: 2.6 });
     for (let y = 2.95; y <= h; y += 3.2) {
       for (let k = 0; k < 4; k++) {
         const [ax, az] = cs[k], [bx, bz] = cs[(k + 1) % 4];
@@ -181,22 +284,8 @@ export function buildLattice({ seed = 13, camAzimuth = 0, wedge = 0.5, hero = nu
     }
     // landing sill
     addBeam(corner(-half - 0.2, -half - 0.05, 0.0), corner(half + 0.2, -half - 0.05, 0.0), 0.14);
-    shafts.push({ kind: 'hero', x, z, h, rot, w: half * 2 });
+    shafts.push(shaft);
   }
-
-  const beamGeo = new THREE.BoxGeometry(1, 1, 1);
-  beamGeo.translate(0, 0.5, 0);
-  const beamMat = new THREE.MeshStandardMaterial({ color: 0x2a2c31, metalness: 0.8, roughness: 0.45 });
-  const beamMesh = new THREE.InstancedMesh(beamGeo, beamMat, beams.length);
-  beams.forEach(([a, b, t], i) => {
-    const d = b.clone().sub(a), len = d.length();
-    _q.setFromUnitVectors(UP, d.normalize());
-    _s.set(t, len, t);
-    beamMesh.setMatrixAt(i, _m.compose(a, _q, _s));
-  });
-  beamMesh.instanceMatrix.needsUpdate = true;
-  beamMesh.frustumCulled = false;
-  group.add(beamMesh);
 
   /* ---------- cabs riding the shafts ---------- */
   const palette = [
@@ -209,19 +298,63 @@ export function buildLattice({ seed = 13, camAzimuth = 0, wedge = 0.5, hero = nu
     const n = s.kind === 'v' ? 1 + Math.floor(rand() * 2) : 1;
     for (let i = 0; i < n; i++) {
       cabs.push({
-        shaft: s, phase: rand() * Math.PI * 2, speed: 0.04 + rand() * 0.09,
+        shaft: s, part: i / n, share: 1 / n, phase: rand() * Math.PI * 2, speed: 0.04 + rand() * 0.09,
         color: palette[Math.floor(rand() * palette.length)].clone().multiplyScalar(1.1 + rand() * 1.3),
         flip: rand() < 0.18, // upside-down cabs
       });
+      s.cabs.push(cabs.length - 1);
     }
   }
+  // where every cab is and what light it gives, for the girders to read
+  const cabData = new Float32Array(cabs.length * 8);
+  cabs.forEach((c, i) => cabData.set([c.color.r * 9, c.color.g * 9, c.color.b * 9, 1], (cabs.length + i) * 4));
+  const cabTex = new THREE.DataTexture(cabData, cabs.length, 2, THREE.RGBAFormat, THREE.FloatType);
+  cabTex.needsUpdate = true;
+  const lit = { uCabTex: { value: cabTex } };
+
+  const beamGeo = new THREE.BoxGeometry(1, 1, 1);
+  beamGeo.translate(0, 0.5, 0);
+  const beamMat = litMaterial({ color: 0x4d535c, metalness: 0.35, roughness: 0.5 }, lit);
+  const beamMesh = new THREE.InstancedMesh(beamGeo, beamMat, beams.length);
+  const lampAt = new Float32Array(beams.length * 4), lampColor = new Float32Array(beams.length * 3), cabOf = new Float32Array(beams.length * 2);
+  beams.forEach(([a, b, t, s], i) => {
+    const d = b.clone().sub(a), len = d.length();
+    _q.setFromUnitVectors(UP, d.normalize());
+    _s.set(t, len, t);
+    beamMesh.setMatrixAt(i, _m.compose(a, _q, _s));
+    const mid = a.clone().lerp(b, 0.5);
+    let best = null, least = 49;
+    for (const l of lamps) { const d2 = l.p.distanceToSquared(mid); if (d2 < least) { least = d2; best = l; } }
+    if (best) { lampAt.set([best.p.x, best.p.y, best.p.z, 1], i * 4); lampColor.set([best.c.r * best.k, best.c.g * best.k, best.c.b * best.k], i * 3); }
+    cabOf.set([s.cabs[0] ?? -1, s.cabs[1] ?? s.cabs[0] ?? -1], i * 2);
+  });
+  beamGeo.setAttribute('aLamp', new THREE.InstancedBufferAttribute(lampAt, 4));
+  beamGeo.setAttribute('aLampC', new THREE.InstancedBufferAttribute(lampColor, 3));
+  beamGeo.setAttribute('aCabs', new THREE.InstancedBufferAttribute(cabOf, 2));
+
+  /* ---------- landings and the floors beyond their doors ---------- */
+  const landGeo = landingGeometry(), landMat = litMaterial({ color: 0x5b5048, metalness: 0.3, roughness: 0.45 }, lit);
+  const landMesh = new THREE.InstancedMesh(landGeo, landMat, landings.length);
+  const doorGeo = new THREE.PlaneGeometry(1.16, 2.34).translate(0, 1.17, 0.07);
+  const doorMat = new THREE.MeshBasicMaterial({ map: doors, color: new THREE.Color(1.9, 1.9, 1.9) });
+  doorMat.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute float aFloor;')
+      .replace('#include <uv_vertex>', `#include <uv_vertex>\nvMapUv.x = (vMapUv.x + aFloor) / ${DOORS.length}.0;`);
+  };
+  const doorMesh = new THREE.InstancedMesh(doorGeo, doorMat, landings.length);
+  doorGeo.setAttribute('aFloor', new THREE.InstancedBufferAttribute(new Float32Array(landings.map((l) => l.floor)), 1));
+  landGeo.setAttribute('aLamp', new THREE.InstancedBufferAttribute(new Float32Array(landings.flatMap((l) => [...l.door, 1])), 4));
+  landGeo.setAttribute('aLampC', new THREE.InstancedBufferAttribute(new Float32Array(landings.flatMap((l) => DOORS[l.floor].clone().multiplyScalar(3).toArray())), 3));
+  landGeo.setAttribute('aCabs', new THREE.InstancedBufferAttribute(new Float32Array(landings.length * 2).fill(-1), 2));
+  landings.forEach((l, i) => { landMesh.setMatrixAt(i, l.m); doorMesh.setMatrixAt(i, l.m); });
+
   const cabGeo = new THREE.BoxGeometry(2.0, 2.45, 2.2);
   cabGeo.translate(0, 1.225, 0);
   // front face gets the glow texture via a second material group: use a single material with emissiveMap
   // only the front (+z) face carries the lit door slot; the rest is dark hull
   const bodyMat = new THREE.MeshStandardMaterial({ map: cabExteriorTexture(), metalness: 0.6, roughness: 0.5 });
   bodyMat.onBeforeCompile = (sh) => { sh.fragmentShader = sh.fragmentShader.replace('#include <color_fragment>', ''); };
-  const cabMat = new THREE.MeshStandardMaterial({ map: cabExteriorTexture(), emissiveMap: cabGlowTexture(), emissive: 0xffffff, emissiveIntensity: 1.4, metalness: 0.6, roughness: 0.5 });
+  const cabMat = new THREE.MeshStandardMaterial({ map: cabExteriorTexture(), emissiveMap: cabGlowTexture(), emissive: 0xffffff, emissiveIntensity: 2.2, metalness: 0.6, roughness: 0.5 });
   const cabMats = [bodyMat, bodyMat, bodyMat, bodyMat, cabMat, cabMat];
   const cabMesh = new THREE.InstancedMesh(cabGeo, cabMats, cabs.length);
   cabs.forEach((c, i) => cabMesh.setColorAt(i, c.color));
@@ -235,8 +368,9 @@ export function buildLattice({ seed = 13, camAzimuth = 0, wedge = 0.5, hero = nu
           totalEmissiveRadiance *= vColor;
         #endif`);
   };
-  cabMesh.frustumCulled = false;
-  group.add(cabMesh);
+  const slingMat = new THREE.MeshStandardMaterial({ color: 0x3c4047, metalness: 0.5, roughness: 0.45 });
+  const slingMesh = new THREE.InstancedMesh(slingGeometry(), slingMat, cabs.length);
+  slingMesh.instanceMatrix = cabMesh.instanceMatrix;
 
   /* ---------- cables hanging into the dark ---------- */
   const cablePts = [];
@@ -247,37 +381,24 @@ export function buildLattice({ seed = 13, camAzimuth = 0, wedge = 0.5, hero = nu
   }
   const cg = new THREE.BufferGeometry();
   cg.setAttribute('position', new THREE.Float32BufferAttribute(cablePts, 3));
-  const cables = new THREE.LineSegments(cg, new THREE.LineBasicMaterial({ color: 0x15161a, transparent: true, opacity: 0.7 }));
-  cables.frustumCulled = false;
-  group.add(cables);
+  const cableMat = new THREE.LineBasicMaterial({ color: 0x15161a, transparent: true, opacity: 0.7 });
 
-  /* ---------- warm work lights at junctions ---------- */
-  const lightPos = [];
-  for (const s of shafts) {
-    if (s.kind !== 'v') continue;
-    for (let y = 3.2; y < s.h; y += 3.2 * (2 + Math.floor(rand() * 3))) lightPos.push(s.x + 1.5 * Math.cos(s.rot), y, s.z + 1.5 * Math.sin(s.rot));
-  }
-  const lg = new THREE.BufferGeometry();
-  lg.setAttribute('position', new THREE.Float32BufferAttribute(lightPos, 3));
-  const lightMat = clipShader({
-    uniforms: { uScale: { value: 1 }, uPR: { value: Math.min(window.devicePixelRatio, 2) } },
-    vertexShader: `uniform float uScale, uPR; void main(){ vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-      // @clip
-      gl_Position = projectionMatrix * mvPosition; float sc = length(modelMatrix[0].xyz); gl_PointSize = clamp(260.0 * sc / -mvPosition.z, 0.0, 40.0) * uPR; }`,
-    fragmentShader: `void main(){ float d = length(gl_PointCoord - 0.5); float a = smoothstep(0.5, 0.0, d); gl_FragColor = vec4(vec3(3.0, 2.0, 1.1) * a * a, 1.0); }`,
-    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
-  });
-  const lights = new THREE.Points(lg, lightMat);
-  lights.frustumCulled = false;
-  group.add(lights);
+  /* ---------- lamps, doorways and cabs glowing in the haze ---------- */
+  const glowMat = glowMaterial({ uHeight: { value: 720 }, uFog: { value: 0 } });
+  const lampGeo = new THREE.BufferGeometry();
+  lampGeo.setAttribute('position', new THREE.Float32BufferAttribute(lamps.flatMap((l) => [...l.p]), 3));
+  lampGeo.setAttribute('aGlow', new THREE.Float32BufferAttribute(lamps.flatMap((l) => [l.c.r * l.glow, l.c.g * l.glow, l.c.b * l.glow, l.size]), 4));
+  const rideGeo = new THREE.BufferGeometry(), ride = new THREE.Float32BufferAttribute(new Float32Array(cabs.length * 3), 3);
+  rideGeo.setAttribute('position', ride);
+  rideGeo.setAttribute('aGlow', new THREE.Float32BufferAttribute(cabs.flatMap((c) => [c.color.r * 0.5, c.color.g * 0.5, c.color.b * 0.5, 8]), 4));
 
   /* ---------- per-frame cab motion (writes the shared instance buffer) ---------- */
   function update(t) {
     for (let i = 0; i < cabs.length; i++) {
       const c = cabs[i], s = c.shaft;
-      const u = 0.5 + 0.5 * Math.sin(t * c.speed * 2 + c.phase);
+      const u = c.part + c.share * (0.5 + 0.5 * Math.sin(t * c.speed * 2 + c.phase)); // two cabs in one shaft keep to their own halves
       if (s.kind === 'v') {
-        _p.set(s.x, u * Math.max(0.1, s.h - 2.6), s.z);
+        _p.set(s.x, u * Math.max(0.1, s.h - 3.4), s.z);
         _e.set(c.flip ? Math.PI : 0, s.rot, 0);
         if (c.flip) _p.y += 2.45;
       } else {
@@ -289,21 +410,28 @@ export function buildLattice({ seed = 13, camAzimuth = 0, wedge = 0.5, hero = nu
       _q.setFromEuler(_e);
       _s.set(1, 1, 1);
       cabMesh.setMatrixAt(i, _m.compose(_p, _q, _s));
+      _p.y += c.flip && s.kind === 'v' ? -1.2 : 1.2;
+      _p.toArray(cabData, i * 4); _p.toArray(ride.array, i * 3);
     }
-    cabMesh.instanceMatrix.needsUpdate = true;
+    cabMesh.instanceMatrix.needsUpdate = cabTex.needsUpdate = ride.needsUpdate = true;
   }
   update(0);
 
-  /** A lightweight copy sharing geometry, materials and instance buffers. */
+  const solids = [beamMesh, landMesh, cabMesh, slingMesh, doorMesh];
+  /** A lattice for one scale of the building. All of them share geometry, materials and instance buffers. */
   function instance() {
     const g = new THREE.Group();
-    const bm = new THREE.InstancedMesh(beamGeo, beamMat, beams.length); bm.instanceMatrix = beamMesh.instanceMatrix; bm.frustumCulled = false;
-    const cm = new THREE.InstancedMesh(cabGeo, cabMats, cabs.length); cm.instanceMatrix = cabMesh.instanceMatrix; cm.instanceColor = cabMesh.instanceColor; cm.frustumCulled = false;
-    const cl = new THREE.LineSegments(cg, cables.material); cl.frustumCulled = false;
-    const lp = new THREE.Points(lg, lightMat); lp.frustumCulled = false;
-    g.add(bm, cm, cl, lp);
+    g.name = 'lattice';
+    for (const o of solids) {
+      const m = new THREE.InstancedMesh(o.geometry, o.material, o.count);
+      m.instanceMatrix = o.instanceMatrix; m.instanceColor = o.instanceColor;
+      g.add(m);
+    }
+    g.userData.casters = g.children.slice(0, 4);
+    g.add(new THREE.LineSegments(cg, cableMat), new THREE.Points(lampGeo, glowMat), new THREE.Points(rideGeo, glowMat));
+    for (const o of g.children) o.frustumCulled = false;
     return g;
   }
 
-  return { group, update, instance, lightMat, cabs };
+  return { update, instance, glow: glowMat.uniforms };
 }

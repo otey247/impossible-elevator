@@ -2,16 +2,23 @@ import * as THREE from 'three';
 import { CAB } from '../cab/cab.js';
 import { buildLattice, bakeGroup, K } from './lattice.js';
 import { skyDome, starField } from '../floors/common.js';
+import { Portal } from '../core/portal.js';
+import { distanceOnly } from '../core/post.js';
 import { elevatorChime, doorMotion, rideSound } from '../core/audio.js';
 import { settings } from '../core/settings.js';
 
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 const smooth = (t) => t * t * (3 - 2 * t);
+const _size = new THREE.Vector2();
 const C = new THREE.Vector3(0, 0, CAB.D / 2); // centre of the cab floor = centre of self-similarity
 const LEVEL_Y = -0.0008; // per-level vertical offset (in that level's units) so floors don't z-fight
 // the other elevator: arrives in its own shaft just beyond the unfolded front wall (cab space)
 const HERO = { x: -3.3, z: -7.6 };
 HERO.rot = Math.atan2(-(0 - HERO.x), -(1.35 - HERO.z)); // its doors face the rider
+// The ceiling lamp of the car this building stands in lies flat on the horizon, and shines along the floor like a low sun.
+const SUN = new THREE.Vector3(-0.3, 0.2, -1).normalize();
+const SUN_COLOR = new THREE.Color(1.0, 0.58, 0.3);
+const HAZE = new THREE.Color(0.036, 0.046, 0.085), FOG = 0.0012;
 
 /**
  * Floor 13, the floor that does not exist.
@@ -22,14 +29,14 @@ HERO.rot = Math.atan2(-(0 - HERO.x), -(1.35 - HERO.z)); // its doors face the ri
  * 4. a Droste zoom out through the self-similar levels, and back
  */
 export class Finale {
-  constructor({ cabWorld, cab, elevator, player, audio, voice, hud, post, renderer, camera, floors }) {
-    Object.assign(this, { cabWorld, cab, elevator, player, audio, voice, hud, post, renderer, camera, floors });
-    this.exposureOverride = null;
+  constructor({ cabWorld, cab, elevator, player, audio, voice, hud, post, renderer, camera, floors, doors }) {
+    Object.assign(this, { cabWorld, cab, elevator, player, audio, voice, hud, post, renderer, camera, floors, doors });
     this.bloomOverride = null;
     this.active = false;
     this.unfold = 0;
     this.zoom = 0; // droste zoom (levels); wraps for rendering
     this.cinematic = false;
+    this.shade = new THREE.Color();
     this.waits = [];
     this.time = 0;
     this.shepard = null;
@@ -48,15 +55,18 @@ export class Finale {
     this.root.visible = false;
     scene.add(this.root);
 
-    // void sky with a faint warm haze below and very sparse stars
-    this.sky = skyDome({ radius: 5800, top: new THREE.Color(0.004, 0.005, 0.009), horizon: new THREE.Color(0.05, 0.045, 0.05), bottom: new THREE.Color(0.03, 0.022, 0.018), exponent: 0.35 });
+    // night, with the glow of that giant lamp low in the haze
+    this.sky = skyDome({
+      radius: 5800, top: new THREE.Color(0.005, 0.008, 0.022), horizon: new THREE.Color(0.036, 0.042, 0.088), bottom: new THREE.Color(0.03, 0.03, 0.045), exponent: 0.42,
+      sunDir: SUN.clone().setY(0.03).normalize(), sunColor: new THREE.Color(0, 0, 0), haloColor: SUN_COLOR, haloPower: 16, haloStrength: 0.55,
+    });
     this.root.add(this.sky);
     const stars = starField({ count: 1800, radius: 5600, size: 1.6, minY: -0.2, twinkle: true });
     this.stars = stars;
     this.root.add(stars);
 
     // the lattice + baked unfolded cab used for every level beyond our own
-    this.lattice = buildLattice({ camAzimuth: 0, wedge: 0.42, hero: { x: HERO.x - C.x, z: HERO.z - C.z, rot: HERO.rot } }); // camera pulls back toward +z
+    this.lattice = buildLattice({ doors: this.doors, camAzimuth: 0, wedge: 0.42, hero: { x: HERO.x - C.x, z: HERO.z - C.z, rot: HERO.rot } }); // camera pulls back toward +z
     this.cab.setUnfold(1);
     this.proxy = bakeGroup(this.cab.root, { skip: (o) => o.name === 'cctv-led' });
     this.cab.setUnfold(0);
@@ -69,8 +79,17 @@ export class Finale {
     lx.fillStyle = '#1b1b1e'; lx.fillRect(0, 0, lc.width, lc.height);
     lx.globalAlpha = 0.32; lx.drawImage(src, 0, 0);
     const bigMap = fm.map.clone(); bigMap.image = lc; bigMap.repeat.set(44, 50); bigMap.needsUpdate = true;
-    const bigFloor = new THREE.MeshPhysicalMaterial({ map: bigMap, color: 0xb0b0b0, roughness: 0.6, clearcoat: 0.12, clearcoatRoughness: 0.4, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2 });
-    this.proxy.traverse((o) => { if (o.isMesh && o.material === fm) o.material = bigFloor; });
+    const bigFloor = new THREE.MeshPhysicalMaterial({ map: bigMap, color: 0xc8c4c0, roughness: 0.62, specularIntensity: 0.3, transparent: true, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 2 });
+    // polished: how much of the city below shows through depends on how flat you look at it
+    this.polish = { value: 0 };
+    bigFloor.onBeforeCompile = (sh) => {
+      sh.uniforms.uPolish = this.polish;
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uPolish;')
+        .replace('#include <opaque_fragment>', `diffuseColor.a = 1.0 - uPolish * mix(0.12, 0.8, pow(1.0 - saturate(dot(normal, normalize(vViewPosition))), 2.5));
+        #include <opaque_fragment>`);
+    };
+    let floorGeo = null;
+    this.proxy.traverse((o) => { if (o.isMesh && o.material === fm) { o.material = bigFloor; floorGeo = o.geometry; } });
 
     this.droste = new THREE.Group();
     this.droste.position.copy(C);
@@ -82,15 +101,28 @@ export class Finale {
       const content = new THREE.Group();
       content.position.set(-C.x, LEVEL_Y, -C.z);
       lvl.add(content);
-      const lat = i === 0 ? this.lattice.group : this.lattice.instance();
+      const lat = this.lattice.instance();
       lat.position.copy(C);
       content.add(lat);
       let proxy = null;
       if (i !== 0) { proxy = this.proxy.clone(); content.add(proxy); }
       lvl.userData.content = content;
       lvl.userData.proxy = proxy;
+      lvl.userData.casters = lat.userData.casters;
       this.droste.add(lvl);
       this.levels.push(lvl);
+    }
+
+    // ---- the building's floor mirrors the building: a doorway onto the same place, just under the terrazzo ----
+    {
+      const y = LEVEL_Y * K, under = new THREE.Matrix4().makeRotationX(-Math.PI / 2).setPosition(C.x, y - 0.012, C.z);
+      const shown = () => this.root.visible && !this.cinematic && this.polish.value > 0 && this.post.quality !== 'low' && this.post.quality !== 'light';
+      const mirror = new Portal(this.cabWorld, under, CAB.W * K, CAB.D * K, { name: 'city-floor', mirror: true, traversable: false, maxDepth: 1, enabled: shown });
+      mirror.link = mirror;
+      this.polished = distanceOnly(floorGeo); // haze and contact shading stop at the floor
+      this.polished.frustumCulled = false; this.polished.renderOrder = 1;
+      this.levels[2].userData.content.add(this.polished);
+      this.polishShown = shown;
     }
 
     // ---- the other elevator: a copy of this very cab that arrives beside you during the reveal ----
@@ -138,10 +170,30 @@ export class Finale {
     this.hemi = new THREE.HemisphereLight(0x8c9ab8, 0x2a2018, 0);
     this.moon = new THREE.DirectionalLight(0xa8b8ff, 0);
     this.moon.position.set(-40, 120, -60);
-    this.warm = new THREE.DirectionalLight(0xffb070, 0);
-    this.warm.position.set(80, 20, 90);
-    scene.add(this.hemi, this.moon, this.warm);
+    this.sun = new THREE.DirectionalLight(SUN_COLOR, 0);
+    this.sun.position.copy(C).addScaledVector(SUN, 130);
+    this.sun.target.position.copy(C);
+    this.sun.castShadow = true;
+    this.sun.shadow.mapSize.setScalar(this.post.quality === 'high' ? 2048 : 1024);
+    Object.assign(this.sun.shadow.camera, { left: -62, right: 62, top: 42, bottom: -20, near: 20, far: 240 });
+    this.sun.shadow.bias = -0.0006; this.sun.shadow.normalBias = 0.03;
+    this.sun.shadow.autoUpdate = false; this.sun.shadow.needsUpdate = true;
+    scene.add(this.hemi, this.moon, this.sun, this.sun.target);
     this.cabWorld.invalidate();
+
+    // ---- haze that hangs over the floor: the low sun rakes through the girders ----
+    this.haze = {
+      far: 95, steps: 26, light: this.sun,
+      uniforms: { uTime: { value: 0 }, uLit: { value: 0 }, uSun: { value: SUN }, uSunC: { value: SUN_COLOR.clone().multiplyScalar(2.6) }, uHaze: { value: HAZE.clone() } },
+      glsl: /* glsl */`
+        uniform float uTime, uLit; uniform vec3 uSun, uSunC, uHaze;
+        vec4 volumeAt(vec3 p, vec3 dir) {
+          float drift = 0.75 + 0.25 * sin(p.x * 0.21 + uTime * 0.11 + 1.7 * sin(p.z * 0.13 - uTime * 0.07)) * sin(p.z * 0.17 + p.y * 0.3);
+          float d = (0.0012 + 0.0075 * exp(-max(p.y, 0.0) / 4.5)) * drift * uLit;
+          float ahead = max(dot(dir, uSun), 0.0);
+          return vec4((uSunC * sunVisible(p) * (0.07 + 1.9 * pow(ahead, 12.0)) + uHaze) * d, d);
+        }`,
+    };
   }
 
   initAudio() {
@@ -256,12 +308,10 @@ export class Finale {
   _unfoldInstant() {
     this.root.visible = true;
     this.levels[0].visible = false; this.levels[1].visible = true; this.levels[2].visible = true; this.levels[3].visible = true;
-    this.cabWorld.scene.fog.density = 0.0011;
-    this.cabWorld.scene.fog.color.setRGB(0.028, 0.03, 0.038);
-    this.exposureOverride = 1.15;
+    this.cabWorld.scene.fog.density = FOG;
+    this.cabWorld.scene.fog.color.copy(HAZE);
     this.cab.setUnfold(1);
-    this.hemi.intensity = 0.45; this.moon.intensity = 0.6; this.warm.intensity = 0.5;
-    this.cabWorld.scene.environmentIntensity = 0.035;
+    this._light(1);
     this.bloomOverride = { strength: 0.6, radius: 0.65, threshold: 1.0 };
     this.hero.visible = true; this.heroCab.position.y = 0; this._setHeroDoors(1); this.heroLit = 1;
   }
@@ -295,15 +345,26 @@ export class Finale {
     await this.tween(1.8, (k) => this._setHeroDoors(smooth(k)));
   }
 
+  /** 0: a closed car. 1: the car lies open under the sky of the building. */
+  _light(k) {
+    this.cab.setBounce(THREE.MathUtils.lerp(1, 0.1, k)); // no walls left to throw light back
+    this.hemi.intensity = k * 0.5;
+    this.moon.intensity = k * 0.55;
+    this.sun.intensity = k * 2.6;
+    this.haze.uniforms.uLit.value = k;
+    this.cabWorld.grade = { contrast: 1 + k * 0.1, saturation: 1 + k * 0.12, shadows: this.shade.setRGB(1 - k * 0.1, 1 - k * 0.03, 1 + k * 0.12) };
+    this.cabWorld.volume = k > 0 ? this.haze : null;
+    this.polish.value = k;
+  }
+
   async _unfold() {
     const E = this.elevator, a = this.audio, cab = this.cab, P = this.player;
     // ---- 3. the walls unfold ----
     this.root.visible = true;
     // levels[] holds i = -1, 0, 1, 2. The miniature level -1 only appears in the zoom.
     this.levels[0].visible = false; this.levels[1].visible = true; this.levels[2].visible = true; this.levels[3].visible = true;
-    this.cabWorld.scene.fog.density = 0.0011;
-    this.cabWorld.scene.fog.color.setRGB(0.028, 0.03, 0.038);
-    this.exposureOverride = 1.15;
+    this.cabWorld.scene.fog.density = FOG;
+    this.cabWorld.scene.fog.color.copy(HAZE);
     if (a.ready) this._groan();
     P.shake = 0.6;
     const unfoldDur = 11;
@@ -313,11 +374,7 @@ export class Finale {
       cab.setUnfold(k);
       if (!slammedLids && k > 0.36) { slammedLids = true; if (a.ready) this._clang(0.5); }
       if (!slammedWalls && k > 0.985) { slammedWalls = true; if (a.ready) { this._boom(1.0); this._swell(); } P.shake = 1.5; }
-      const lit = smooth(THREE.MathUtils.clamp((k - 0.15) / 0.6, 0, 1));
-      this.cabWorld.scene.environmentIntensity = THREE.MathUtils.lerp(0.22, 0.035, lit); // open void: no studio reflections
-      this.hemi.intensity = lit * 0.45;
-      this.moon.intensity = lit * 0.6;
-      this.warm.intensity = lit * 0.5;
+      this._light(smooth(THREE.MathUtils.clamp((k - 0.1) / 0.6, 0, 1)));
     });
     this._heroArrive();
     await this.wait(4.2);
@@ -325,7 +382,9 @@ export class Finale {
     await this.wait(unfoldDur - 4.2 + 0.2);
     this.bloomOverride = { strength: 0.6, radius: 0.65, threshold: 1.0 };
     // let the player take it in
-    await this.wait(7.5);
+    await this.wait(6);
+    if (!settings.calm) this.tween(1.4, (k) => { this.polish.value = 1 - k; }); // the camera is about to leave the ground
+    await this.wait(1.5);
   }
 
   async _zoomAndReturn() {
@@ -396,8 +455,7 @@ export class Finale {
     await this.tween(4.5, (k) => {
       const u = 1 - ease(k);
       cab.setUnfold(u);
-      this.cabWorld.scene.environmentIntensity = THREE.MathUtils.lerp(0.22, 0.035, u);
-      this.hemi.intensity = u * 0.45; this.moon.intensity = u * 0.6; this.warm.intensity = u * 0.5;
+      this._light(u);
     });
     if (a.ready) this._clang(0.7);
     this._restore();
@@ -460,10 +518,9 @@ export class Finale {
     cab.setUnfold(0);
     this.root.visible = false;
     if (this.hero) { this.hero.visible = false; this.heroLight.intensity = 0; }
-    this.hemi.intensity = this.moon.intensity = this.warm.intensity = 0;
+    this._light(0);
     cabWorld.scene.fog.density = 0;
-    cabWorld.scene.environmentIntensity = 0.22;
-    this.bloomOverride = this.exposureOverride = null;
+    this.bloomOverride = null;
     E.selfPortal.enabled = () => false;
     E.cabPortal.maxDepth = 3;
     if (this._portals && this._savedDepth) this._portals.maxDepth = this._savedDepth;
@@ -550,12 +607,18 @@ export class Finale {
 
     if (this.root.visible) {
       this.lattice.update(t);
+      this.haze.uniforms.uTime.value = t;
+      this.lattice.glow.uHeight.value = this.renderer.getDrawingBufferSize(_size).y;
+      this.lattice.glow.uFog.value = this.cabWorld.scene.fog.density;
+      this.polished.visible = this.polishShown();
+      this.sun.shadow.needsUpdate = true;
       // droste: level i drawn at scale K^(i - frac(zoom)), level index shifts by floor(zoom)
       const f = this.zoom - Math.floor(this.zoom);
       for (const lvl of this.levels) {
         const i = lvl.userData.i;
         const s = Math.pow(K, i - f);
         lvl.scale.setScalar(s);
+        for (const o of lvl.userData.casters) o.castShadow = s > 0.05 && s < 20;
       }
       // our real cab lives in level 0: after a wrap it must reappear one level down
       const wraps = Math.floor(this.zoom);

@@ -10,7 +10,11 @@ The browser closed its graphics connection, usually because the device ran low o
 
 ## The picture is soft or slow
 
-Resolution drops in steps when the frame rate stays below 40. To start at the lowest resolution, add `?q=low` to the address. A smaller window also helps.
+Resolution, then detail, drops in three steps when the frame rate stays below 40. To start with the simplest lighting, add `?q=low` to the address. A smaller window also helps.
+
+## Loading takes a while
+
+The page is about 11 MB and builds every floor before the start screen opens. Without a GPU this takes 15 seconds or more. During development, `?only=L,7` loads just those floors.
 
 ## There is no sound
 

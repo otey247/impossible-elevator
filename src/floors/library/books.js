@@ -35,6 +35,7 @@ function bookGeometry() {
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   g.setAttribute('aFace', new THREE.Float32BufferAttribute(face, 1));
+  for (let i = 0; i < idx.length; i += 3) [idx[i], idx[i + 1]] = [idx[i + 1], idx[i]];
   g.setIndex(idx);
   g.computeVertexNormals();
   return g;
@@ -181,7 +182,7 @@ export function shelvedBooks(layout, atlas, lamp) {
 /* ------------------------------------------------------------------ */
 /* the flock: books flying up the shaft, covers beating like wings     */
 /* ------------------------------------------------------------------ */
-export function buildFlock({ center, count = 120, seed = 77, lampsLocal, lampColor, pitch, fog }) {
+export function buildFlock({ center, count = 120, seed = 77, lampsLocal, lampColor, skyColor, pitch, fog }) {
   // per-vertex parametrisation: aP = (part, side, s, z), aL = layer
   const P = [], L = [], idx = [];
   const vtx = (part, side, s, z, layer) => { P.push(part, side, s, z); L.push(layer); return L.length - 1; };
@@ -218,7 +219,7 @@ export function buildFlock({ center, count = 120, seed = 77, lampsLocal, lampCol
   geo.instanceCount = count;
   const U = {
     uTime: { value: 0 }, uC: { value: center.clone() },
-    uLamp: { value: lampsLocal.map((v) => v.clone()) }, uLampC: { value: lampColor.clone() }, uPitch: { value: pitch },
+    uLamp: { value: lampsLocal.map((v) => v.clone()) }, uLampC: { value: lampColor.clone() }, uSky: { value: skyColor }, uPitch: { value: pitch },
     uFogC: { value: fog.color }, uFogD: { value: fog.density },
   };
   const mat = clipShader({
@@ -291,7 +292,7 @@ export function buildFlock({ center, count = 120, seed = 77, lampsLocal, lampCol
         gl_Position = projectionMatrix * mvPosition;
       }`,
     fragmentShader: /* glsl */`
-      uniform vec3 uLamp[${lampsLocal.length}]; uniform vec3 uLampC; uniform float uPitch;
+      uniform vec3 uLamp[${lampsLocal.length}]; uniform vec3 uLampC, uSky; uniform float uPitch;
       uniform vec3 uFogC; uniform float uFogD;
       varying vec3 vN, vW, vCol; varying vec2 vUv; varying float vPart, vFog, vSide;
       ${FOG_TINT}
@@ -325,9 +326,9 @@ export function buildFlock({ center, count = 120, seed = 77, lampsLocal, lampCol
           float line = step(0.5, fract(vUv.y * 46.0)) * step(0.1, vUv.x) * step(vUv.x, 0.88) * step(0.08, vUv.y) * step(vUv.y, 0.92) * step(0.25, h21(floor(vec2(vUv.x * 14.0, vUv.y * 46.0))));
           alb = vec3(0.58, 0.5, 0.35) * (1.0 - 0.4 * line);
         }
-        // light: the two globes of the gallery the book is passing, plus warm ambient from the haze
+        // light: the two globes of the gallery the book is passing, pale light from above, glow from the shelves
         float lvl = floor((vW.y + 0.25) / uPitch);
-        vec3 col = alb * vec3(0.05, 0.032, 0.02);
+        vec3 col = alb * (vec3(0.16, 0.105, 0.06) + uSky * 0.3183 * (max(N.y, 0.0) + (outer ? 0.0 : 0.5 * max(-N.y, 0.0))));
         for (int k = 0; k < ${lampsLocal.length}; k++) {
           for (int j = -1; j < 2; j++) {
             vec3 lp = uLamp[k] + vec3(0.0, (lvl + float(j)) * uPitch, 0.0);
@@ -360,7 +361,7 @@ export function buildFlock({ center, count = 120, seed = 77, lampsLocal, lampCol
 /* ------------------------------------------------------------------ */
 /* dust motes hanging in the lamplight                                 */
 /* ------------------------------------------------------------------ */
-export function buildDust({ count = 3000, box, lamps, lampColor, pitch, fog, seed = 9 }) {
+export function buildDust({ count = 3000, box, lamps, lampColor, skyColor, shaft, pitch, fog, seed = 9 }) {
   const rnd = mulberry32(seed);
   const pos = new Float32Array(count * 3), rr = new Float32Array(count);
   for (let i = 0; i < count; i++) {
@@ -373,7 +374,7 @@ export function buildDust({ count = 3000, box, lamps, lampColor, pitch, fog, see
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('aR', new THREE.BufferAttribute(rr, 1));
   const U = {
-    uTime: { value: 0 }, uPR: { value: 1 }, uLamp: { value: lamps.map((v) => v.clone()) }, uLampC: { value: lampColor.clone() },
+    uTime: { value: 0 }, uPR: { value: 1 }, uLamp: { value: lamps.map((v) => v.clone()) }, uLampC: { value: lampColor.clone() }, uSky: { value: skyColor }, uShaft: { value: shaft },
     uPitch: { value: pitch }, uY0: { value: box.min.y }, uYH: { value: box.max.y - box.min.y },
     uFogC: { value: fog.color }, uFogD: { value: fog.density },
   };
@@ -382,7 +383,7 @@ export function buildDust({ count = 3000, box, lamps, lampColor, pitch, fog, see
     vertexShader: /* glsl */`
       attribute float aR;
       uniform float uTime, uPR, uY0, uYH, uPitch;
-      uniform vec3 uLamp[${lamps.length}]; uniform vec3 uLampC;
+      uniform vec3 uLamp[${lamps.length}]; uniform vec3 uLampC, uSky, uShaft;
       varying vec3 vC; varying float vA;
       void main(){
         vec3 p = position;
@@ -391,7 +392,7 @@ export function buildDust({ count = 3000, box, lamps, lampColor, pitch, fog, see
         p.z += cos(t * 0.11 + aR * 27.0) * 0.35 + cos(t * 0.27 + aR * 7.0) * 0.12;
         p.y = uY0 + mod(p.y - uY0 + sin(t * 0.2 + aR * 9.0) * 0.3 - uTime * 0.012, uYH);
         float lvl = floor((p.y + 0.25) / uPitch);
-        vec3 lit = vec3(0.0);
+        vec3 lit = uSky * smoothstep(uShaft.y, uShaft.y - 0.5, distance(p.xz, uShaft.xz));
         vec3 V = normalize(p - cameraPosition);
         for (int i = 0; i < ${lamps.length}; i++) {
           vec3 lp = uLamp[i] + vec3(0.0, lvl * uPitch, 0.0);

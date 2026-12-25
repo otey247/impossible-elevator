@@ -6,22 +6,31 @@ import { buildInterior, L } from './lobby/interior.js';
 import { buildStreet, rainGlassMaterial, STREET } from './lobby/street.js';
 import { lobbySound } from './lobby/sound.js';
 import { dialAngle } from './lobby/textures.js';
-import { M, canvas, tex } from './lobby/kit.js';
+import { M } from './lobby/kit.js';
+import { Portal } from '../core/portal.js';
+import { distanceOnly } from '../core/post.js';
 import { bakeStatic } from './abandoned/bake.js';
+import { LightGrid, captureEnvironment } from '../core/gi.js';
+import { loadBytes } from '../core/assets.js';
+import lightUrl from '../assets/lobby/light.bin?url';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 export const meta = { id: 'L', label: 'L', level: 1, name: 'The Lobby', subtitle: 'Halcyon House, est. 1931', voice: 'L' };
 
 /*
- * Halcyon House, 1931: an art-deco hotel lobby at night. Polished nero/cream marble with a
- * faked planar reflection (the whole room mirrored under a semi-transparent floor), black and
+ * Halcyon House, 1931: an art-deco hotel lobby at night. Polished nero/cream marble that
+ * mirrors the whole room (a portal onto itself, seen through the stone), black and
  * gold fluted columns, a tiered crystal chandelier, a sunburst window-wall with a clock and a
  * revolving door onto a rainy neon street.
  */
+const GRID = { min: [-8.6, 0.3, -20.6], max: [8.6, 7.2, -0.4], res: [14, 7, 16], from: [0, 2.6, -8.6], far: 70 };
+
+export const load = async () => ({ light: await loadBytes(lightUrl) });
+
 export function create(ctx) {
   const world = new World(meta.id, {
     movement: 'walk',
-    exposure: 0.9,
+    exposure: 0.74,
     bounds: 26,
     spill: new THREE.Color(1.0, 0.7, 0.42), spillIntensity: 0.55,
     bloom: { strength: 0.32, radius: 0.6, threshold: 1.0 },
@@ -58,7 +67,7 @@ export function create(ctx) {
   }
 
   /* ---------------- the live elevator gate, dressed in deco ---------------- */
-  const jambMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.42, 0.29, 0.16), metalness: 1, roughness: 0.38, envMapIntensity: 1.4 });
+  const jambMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.42, 0.29, 0.16), metalness: 1, roughness: 0.38 });
   const landing = createLanding(world, new THREE.Matrix4(), {
     label: meta.label, frameMat: mats.stoneBlack, trimMat: mats.gold, doorMat: jambMat, backFinish: 'none',
   });
@@ -85,7 +94,6 @@ export function create(ctx) {
   const deskLamp = point(A.deskLampPos.x, A.deskLampPos.y, A.deskLampPos.z, 0.9, new THREE.Color(0.85, 1.0, 0.7), 3);
   // a passing car's headlights sweep across the polished floor by the windows
   const carLight = point(0, 1.0, -24, 0, new THREE.Color(1.0, 0.95, 0.85), 16);
-  scene.add(new THREE.HemisphereLight(0x40342a, 0x0a0806, 0.55));
   // cool city glow through the window-wall: throws the sunburst mullions across the marble
   const moon = new THREE.DirectionalLight(new THREE.Color(0.56, 0.69, 1.0), 1.15);
   moon.position.set(-8, 16, -44);
@@ -100,104 +108,55 @@ export function create(ctx) {
   let shadowClock = 0;
   scene.add(moon, moon.target);
 
-  /* ---------------- environment (for gold, crystal and lacquer) ---------------- */
+  /* ---------------- the polished floor is a mirror: a doorway onto the room itself, seen through the marble ---------------- */
   {
-    const env = new THREE.Scene();
-    const box = new THREE.Mesh(new THREE.BoxGeometry(18, 7.6, 21), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.05, 0.034, 0.024), side: THREE.BackSide }));
-    box.position.set(0, 3.8, -10.5); env.add(box);
-    const glow = (w, h, x, y, z, ry, c) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: c, side: THREE.DoubleSide })); m.position.set(x, y, z); m.rotation.y = ry; env.add(m); };
-    const ch = new THREE.Mesh(new THREE.SphereGeometry(0.9, 16, 12), new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 2.7, 1.5) }));
-    ch.position.set(0, 5.0, L.chZ); env.add(ch);
-    for (const z of [-2.2, -6.6, -11, -15.4, -19.4]) for (const s of [-1, 1]) glow(1.2, 1.4, s * 8.95, 3.6, z, Math.PI / 2, new THREE.Color(1.6, 1.05, 0.6));
-    for (const s of [-1, 1]) glow(17, 0.3, 0, 7.05, s > 0 ? -0.1 : -20.9, 0, new THREE.Color(1.2, 0.8, 0.45));
-    for (const s of [-1, 1]) glow(0.3, 0.3, s * 8.9, 7.05, -10.5, Math.PI / 2, new THREE.Color(1.2, 0.8, 0.45));
-    glow(7.2, 6.4, 0, 3.2, -20.95, 0, new THREE.Color(0.03, 0.04, 0.07));
-    glow(1.4, 0.6, -2.4, 4.0, -20.9, 0, new THREE.Color(2.4, 0.3, 0.25));
-    glow(1.2, 0.5, 2.6, 5.6, -20.9, 0, new THREE.Color(1.8, 1.4, 0.4));
-    glow(1.6, 2.2, -4.5, 3.4, -20.9, 0, new THREE.Color(1.6, 0.4, 1.0));
-    glow(3.4, 1.4, -8.1, 1.8, -0.1, 0, new THREE.Color(1.2, 0.85, 0.5));
-    glow(0.3, 1.7, -1.55, 1.75, -0.1, 0, new THREE.Color(2.2, 1.6, 1.0));
-    glow(0.3, 1.7, 1.55, 1.75, -0.1, 0, new THREE.Color(2.2, 1.6, 1.0));
-    glow(0.3, 2.7, -8.95, 2.75, -11, Math.PI / 2, new THREE.Color(1.6, 1.1, 0.6));
-    const fl = new THREE.Mesh(new THREE.PlaneGeometry(18, 21), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.035, 0.026, 0.02) }));
-    fl.rotation.x = -Math.PI / 2; fl.position.set(0, 0.01, -10.5); env.add(fl);
-    const rt = ctx.pmrem.fromScene(env, 0.02, 0.1, 60, { size: 256, position: new THREE.Vector3(0, 2.4, -9) });
-    scene.environment = rt.texture;
-    scene.environmentIntensity = 0.3;
-    env.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+    const w = L.x1 - L.x0, d = L.z1 - L.z0;
+    const under = new THREE.Matrix4().makeRotationX(-Math.PI / 2).setPosition((L.x0 + L.x1) / 2, -0.004, (L.z0 + L.z1) / 2);
+    const mirror = new Portal(world, under, w, d, { name: 'lobby-floor', mirror: true, traversable: false, maxDepth: ctx.quality === 'low' ? 1 : 2 });
+    mirror.link = mirror;
+    const surface = distanceOnly(A.floor.geometry); // haze and contact shading should stop at the floor, not go on into the reflection
+    surface.position.copy(A.floor.position); surface.renderOrder = A.floor.renderOrder + 0.5;
+    scene.add(surface);
   }
 
-  /* ---------------- fake planar reflection: the room, mirrored under the floor ---------------- */
-  const mirror = new THREE.Group();
-  mirror.name = 'lobby-mirror';
-  mirror.scale.y = -1;
-  scene.add(mirror);
-  const pairs = []; // animated originals -> their mirrored twins
-  const skip = new Set([A.floor, interior.decals.blob, A.bell?.hit, ...['paper', 'glassDark', 'greenGlass', 'soil', 'bakelite'].map((k) => interior.built[k])].filter(Boolean));
-  const syncSet = new Set([A.hourHand, A.minHand, A.secHand, A.wings, A.record, A.bell?.plunger, ...A.needles.map((n) => n.needle)]);
-  interior.room.updateMatrixWorld(true);
-  const bb = new THREE.Box3(), bs = new THREE.Vector3();
-  // the reflected chandelier should sparkle, not bloom: dim the brightest glows in the mirror
-  skip.add(A.chandelier.air);
-  const dimmed = new Map();
-  const mirrorMaterial = (m) => {
-    if (!m || Array.isArray(m) || !(m.isMeshBasicMaterial || m.isPointsMaterial)) return m;
-    if (Math.max(m.color.r, m.color.g, m.color.b) < 1.2 && m !== A.chandelier.halo.material) return m;
-    if (!dimmed.has(m)) { const d = m.clone(); d.color.multiplyScalar(0.4); dimmed.set(m, d); }
-    return dimmed.get(m);
+  /* ---------------- bounced light and reflections ---------------- */
+  chLight.castShadow = true;
+  chLight.shadow.mapSize.set(1024, 1024);
+  chLight.shadow.camera.near = 1.5; // the chandelier hangs around its own light
+  chLight.shadow.bias = -0.004; chLight.shadow.normalBias = 0.03; chLight.shadow.radius = 5;
+  chLight.shadow.autoUpdate = false; chLight.shadow.needsUpdate = true;
+  scene.add(new LightGrid(GRID, ctx.assets.light));
+  world.gi = {
+    spec: GRID,
+    prepare() {
+      for (const o of [interior.decals.wash, interior.decals.blob, A.chandelier.air, A.chandelier.halo]) if (o) o.visible = false;
+      for (const l of [bankLight, onyxLight, loungeLight, entryLight]) { l.castShadow = true; l.shadow.mapSize.set(512, 512); l.shadow.bias = -0.004; l.shadow.normalBias = 0.03; l.shadow.camera.near = 0.35; }
+    },
   };
-  const cloneForMirror = (o) => {
-    if (skip.has(o)) return null;
-    if ((o.isMesh && !o.isInstancedMesh && o.matrixAutoUpdate) || o.isGroup) {
-      // tiny props and things lying flat on the floor never show in the reflection
-      bb.setFromObject(o);
-      if (!bb.isEmpty() && (bb.getSize(bs).length() < 0.4 || bb.max.y < 0.05)) return null;
-    }
-    const mat = o.material;
-    const transparent = mat && !Array.isArray(mat) && mat.transparent;
-    if (mat && !Array.isArray(mat) && mat.visible === false) return null;
-    // faint glass reads as nothing in the reflection; additive glows do get mirrored
-    if (transparent && mat.blending !== THREE.AdditiveBlending && !mat.alphaTest) return null;
-    let c;
-    if (o.isInstancedMesh) {
-      c = new THREE.InstancedMesh(o.geometry, o.material, o.count);
-      c.instanceMatrix = o.instanceMatrix;
-      if (o.boundingSphere) c.boundingSphere = o.boundingSphere.clone();
-    } else if (o.isMesh) c = new THREE.Mesh(o.geometry, mirrorMaterial(o.material));
-    else if (o.isPoints) c = new THREE.Points(o.geometry, mirrorMaterial(o.material));
-    else if (o.isSprite) c = new THREE.Sprite(o.material);
-    else if (o.isGroup || o.type === 'Object3D') c = new THREE.Group();
-    else return null;
-    c.position.copy(o.position); c.quaternion.copy(o.quaternion); c.scale.copy(o.scale);
-    c.matrixAutoUpdate = o.matrixAutoUpdate;
-    if (!o.matrixAutoUpdate) c.matrix.copy(o.matrix);
-    c.frustumCulled = o.frustumCulled;
-    c.castShadow = false; c.receiveShadow = true;
-    c.renderOrder = transparent ? -2 : o.renderOrder;
-    if (syncSet.has(o)) pairs.push([o, c]);
-    for (const ch of o.children) { const cc = cloneForMirror(ch); if (cc) c.add(cc); }
-    return c;
+  scene.environment = captureEnvironment(ctx.renderer, ctx.pmrem, scene, GRID.from, { hide: [A.chandelier.air, A.chandelier.halo] });
+  scene.environmentIntensity = 1;
+
+  /* ---------------- the air: smoke and polish, lit by the chandelier and by the city through the sunburst window ---------------- */
+  world.volume = {
+    light: moon, far: 34, steps: 26,
+    uniforms: { uLamp: { value: chLight.position }, uSunDir: { value: moon.position.clone().sub(moon.target.position).normalize() }, uTime: { value: 0 } },
+    glsl: /* glsl */`
+      uniform vec3 uLamp, uSunDir; uniform float uTime;
+      float smoke(vec3 p) {
+        p += vec3(uTime * 0.05, -uTime * 0.02, uTime * 0.03);
+        return 0.75 + 0.35 * sin(p.x * 0.9 + 1.7 * sin(p.z * 0.6 + p.y * 0.5)) * sin(p.y * 1.3 - p.z * 0.4 + 1.3 * sin(p.x * 0.5));
+      }
+      vec4 volumeAt(vec3 p, vec3 dir) {
+        if (p.z < -21.0 || p.y > 7.6) return vec4(0.0);
+        float d = 0.016 * smoke(p);
+        vec3 toLamp = uLamp - p; float r2 = dot(toLamp, toLamp);
+        vec3 lamp = vec3(1.0, 0.66, 0.36) * 2.6 / (r2 + 0.9);
+        float c = dot(dir, uSunDir), phase = 0.35 + 2.4 * pow(max(c, 0.0), 6.0);
+        vec3 city = mix(vec3(0.42, 0.62, 1.2), vec3(1.0, 0.42, 0.75), smoothstep(0.0, 3.2, abs(p.x + 1.2)) * 0.45) * 2.4 * phase * sunVisible(p);
+        return vec4((lamp + city) * d, d * 0.35);
+      }`,
   };
-  for (const ch of interior.room.children) { const c = cloneForMirror(ch); if (c) mirror.add(c); }
-  // the landing gate and its doors seen in the floor (proxy shell with a glowing doorway)
-  for (const m of Object.values(interior.proxies)) { m.castShadow = false; m.receiveShadow = true; mirror.add(m); }
-  // through-the-glass glow for the mirrored windows (the street itself is not mirrored)
-  {
-    const gt = windowGlowTexture();
-    const gm = new THREE.MeshBasicMaterial({ map: gt, color: new THREE.Color(1.15, 1.05, 1.0) });
-    const add = (w, h, x, y, z, u0, u1) => {
-      const g = new THREE.PlaneGeometry(w, h);
-      const uv = g.attributes.uv;
-      for (let i = 0; i < uv.count; i++) uv.setX(i, u0 + uv.getX(i) * (u1 - u0));
-      const m = new THREE.Mesh(g, gm); m.position.set(x, y, z); mirror.add(m);
-    };
-    add(L.win.x1 * 2, L.win.y1, 0, L.win.y1 / 2, L.win.z + 0.08, 0.3, 0.7);
-    for (const s of [-1, 1]) {
-      const sw = L.side, h = sw.y1 - sw.y0;
-      const u = 0.5 + s * 0.38;
-      add(sw.w, h, s * sw.xc, sw.y0 + h / 2, L.win.z + 0.08, u - 0.06, u + 0.06);
-    }
-  }
+  world.grade = { contrast: 1.08, saturation: 1.02, shadows: new THREE.Color(0.93, 0.98, 1.1), highlights: new THREE.Color(1.02, 1.0, 0.95) };
 
   /* ---------------- colliders (room shell) ---------------- */
   const wallBox = (x, z, sx, sz) => world.addBox(M(x, 2, z), new THREE.Vector3(sx, 4, sz));
@@ -227,6 +186,7 @@ export function create(ctx) {
   world.onUpdate((dt, t, info) => {
     /* chandelier + crystal sparkle */
     A.chandelier.uTime.value = t;
+    world.volume.uniforms.uTime.value = t;
     chLight.intensity = 90 * (1 + Math.sin(t * 2.3) * 0.006 + Math.sin(t * 5.1) * 0.004);
 
     /* the clock */
@@ -315,33 +275,8 @@ export function create(ctx) {
       }
     }
 
-    /* mirrored twins of animated objects */
-    for (const [o, c] of pairs) { c.position.copy(o.position); c.quaternion.copy(o.quaternion); }
   });
 
   ctx.audio.registerWorld(world, { reverb: { seconds: 2.6, decay: 2.5, wet: 0.25, tone: 4500 }, setup: snd.setup });
   return world;
-}
-
-/** What the mirrored windows show: wet night street glow with neon smudges. */
-function windowGlowTexture() {
-  const W = 512, H = 256, c = canvas(W, H), x = c.getContext('2d');
-  const g = x.createLinearGradient(0, 0, 0, H);
-  g.addColorStop(0, '#07080d'); g.addColorStop(0.45, '#0e0c10'); g.addColorStop(0.8, '#1d130f'); g.addColorStop(1, '#2a1a12');
-  x.fillStyle = g; x.fillRect(0, 0, W, H);
-  const blob = (bx, by, r, col, a) => {
-    const rg = x.createRadialGradient(bx, by, 0, bx, by, r);
-    rg.addColorStop(0, col.replace('A', a)); rg.addColorStop(1, col.replace('A', 0));
-    x.fillStyle = rg; x.fillRect(bx - r, by - r, r * 2, r * 2);
-  };
-  blob(W * 0.08, H * 0.42, 60, 'rgba(255,80,170,A)', 0.55);
-  blob(W * 0.2, H * 0.5, 40, 'rgba(255,190,110,A)', 0.6);
-  blob(W * 0.43, H * 0.43, 34, 'rgba(255,60,40,A)', 0.6);
-  blob(W * 0.52, H * 0.66, 70, 'rgba(255,170,90,A)', 0.45);
-  blob(W * 0.6, H * 0.18, 30, 'rgba(255,210,80,A)', 0.5);
-  blob(W * 0.8, H * 0.5, 40, 'rgba(255,190,110,A)', 0.6);
-  blob(W * 0.93, H * 0.35, 60, 'rgba(70,230,230,A)', 0.45);
-  // the near kerb and wet pavement
-  x.fillStyle = 'rgba(0,0,0,0.35)'; x.fillRect(0, H * 0.86, W, H * 0.14);
-  return tex(c, { clamp: true });
 }

@@ -8,14 +8,12 @@ stencil-buffer portal, so the view out of the cab is spatially continuous with y
 player can walk out, explore, and walk back in. **Production value is paramount**: these are
 the jaw-dropping moments of the experience. Treat each floor like a shipped AAA vignette.
 
-Project root: `/home/claude/elevator` (Vite). A dev server is already running at
-`http://127.0.0.1:5173/` with hot reload. Do not start another one; do not run `npm install`
-(everything needed is installed). Do not edit files outside the ones assigned to you, except
-you may ADD new files under `src/floors/<yourfloor>/` if you want to split code.
+Run `npm run dev` for a server with hot reload. Keep the code of a floor in its own module, and split
+larger floors into files under `src/floors/<yourfloor>/`.
 
 ## The floor module contract
 
-Each floor is a module in `src/floors/<name>.js` exporting `meta` and `create(ctx)`:
+Each floor is a module in `src/floors/<name>.js` exporting `meta`, `create(ctx)` and, if it uses baked assets, an async `load(ctx)` whose result arrives as `ctx.assets`:
 
 ```js
 import * as THREE from 'three';
@@ -26,7 +24,7 @@ import { Simplex, mulberry32, GLSL_NOISE } from '../core/noise.js';
 
 export const meta = { id: '2', label: '2', level: 2, name: 'The Old Growth', subtitle: 'A forest older than the building', voice: '2' };
 
-export function create(ctx) {           // ctx = { renderer, audio, camera, pmrem, hud, cabEnv }
+export function create(ctx) {           // ctx = { renderer, audio, camera, pmrem, hud, quality, assets }
   const world = new World(meta.id, {
     movement: 'walk',                    // 'walk' | 'swim' | 'lowg' (low gravity)
     exposure: 1.0,                       // tone-mapping exposure while the player is here
@@ -90,7 +88,9 @@ composition. Keep 2 m clear around it.
    or reflectors (no `Reflector`, no `CubeCamera` at runtime, no extra `renderer.render` calls):
    the portal renderer renders your scene several times per frame with a stencil and a clip
    plane, and extra passes break that. Fake reflections with mirrored geometry if needed.
-5. Tone mapping is ACES Filmic, output sRGB, bloom threshold ≈ 1.0 on linear HDR. Emissive values
+5. Tone mapping, haze and color grading happen per world in `src/core/post.js`; set `world.exposure`,
+   `world.grade` and `world.volume` as described in [Graphics and light](graphics.md). Bloom starts at
+   about 1.0 on linear HDR. Emissive values
    above ~1.5 glow. Lights use physical units (three r155+): a DirectionalLight of 2–4 is daylight.
 6. Animate with `world.onUpdate`. It only runs while your floor can be seen. Use `t` (seconds).
    Shader uniforms like `uTime` get updated there.
@@ -103,8 +103,9 @@ often rendered twice per frame, once through the doorway and once directly)
   particles, fish, books. Merge static geometry (`BufferGeometryUtils.mergeGeometries`).
 * Build time ≤ ~1.5 s for your floor (procedural textures on canvas at 512–1024 px are OK).
 * GPU particles (Points with a shader) rather than per-frame CPU updates of thousands of objects.
-* No network assets: everything is procedural (geometry, canvas textures, shaders, Web Audio).
-  The final build is a single self-contained HTML file.
+* No network assets: import baked files from `src/assets/<floor>/` with `?url` and load them in `load()`
+  (see `src/core/assets.js`), or build them in code. The final build is a single self-contained HTML
+  file and must stay below 16 MB.
 
 ### Collisions and movement
 * `world.ground = (x, z) => height` for walkable terrain (the player snaps to it).

@@ -23,7 +23,7 @@ Combine flags with `&`, for example `?only=L,7&floor=7`.
 | `floor=21` | Start in the elevator at this floor with the doors open |
 | `at=21` | Start standing on this floor |
 | `pos=x,y,z`, `yaw=`, `pitch=` | Set the starting position and view, in meters and radians |
-| `q=low` | Render at one pixel per CSS pixel |
+| `q=low`, `q=medium`, `q=high` | Fix the [quality level](graphics.md#quality-levels). `low` also renders at one pixel per CSS pixel |
 | `ts=2` | Run time faster or slower |
 | `finale` | Ride to floor 13 as soon as the elevator is entered |
 | `autostart` | Skip the start screen. Sound stays off, because browsers need a click first |

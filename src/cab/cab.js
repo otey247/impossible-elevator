@@ -53,7 +53,7 @@ export function buildCab({ decay = 0, seed = 1 } = {}) {
     normalScale: new THREE.Vector2(0.4, 0.4), roughness: 1, clearcoat: decay > 0 ? 0.05 : 0.55, clearcoatRoughness: 0.25,
   });
   // satin graphite-bronze steel for the door wall; bright steel for rails and bezels
-  const steelT = brushedTextures({ decay, tone: [118, 112, 104], seed: seed + 2 });
+  const steelT = brushedTextures({ decay, tone: decay > 0 ? [118, 112, 104] : [186, 174, 158], seed: seed + 2 });
   const steelMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff, map: steelT.map, roughnessMap: steelT.roughnessMap, metalness: 1, roughness: 1.55,
     anisotropy: decay > 0 ? 0 : 0.35, anisotropyRotation: Math.PI / 2,
@@ -70,12 +70,14 @@ export function buildCab({ decay = 0, seed = 1 } = {}) {
   const terr = terrazzoTextures({ decay, seed: seed + 4 });
   terr.map.repeat.set(1.2, 1.4); terr.roughnessMap.repeat.set(1.2, 1.4);
   const floorMat = new THREE.MeshPhysicalMaterial({ map: terr.map, roughnessMap: terr.roughnessMap, roughness: 1, clearcoat: decay > 0 ? 0 : 0.35, clearcoatRoughness: 0.3 });
-  const ceilingMat = new THREE.MeshStandardMaterial({ color: decay > 0 ? 0x25221e : 0x141416, roughness: 0.85, metalness: 0.1 });
+  const ceilingMat = new THREE.MeshStandardMaterial(decay > 0 ? { color: 0x25221e, roughness: 0.85, metalness: 0.1 } : { color: 0x8a7660, roughness: 0.32, metalness: 1 });
+  // warm light in the gaps between the veneer panels (just brass, once the lamps have died)
+  const revealMat = decay > 0 ? brassMat : new THREE.MeshStandardMaterial({ color: 0x000000, emissive: new THREE.Color(1.0, 0.66, 0.36), emissiveIntensity: 1.7, roughness: 1 });
   const mirrorMat = new THREE.MeshPhysicalMaterial({ color: decay > 0 ? 0x4a4038 : 0x9a8670, metalness: 1, roughness: decay > 0 ? 0.42 : 0.07 });
   const diffuserMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: new THREE.Color(1.0, 0.86, 0.68), emissiveIntensity: decay > 0 ? 0.0 : 2.4, roughness: 1 });
   const downlightMat = new THREE.MeshStandardMaterial({ color: 0x000000, emissive: new THREE.Color(1.0, 0.85, 0.65), emissiveIntensity: decay > 0 ? 0 : 6, roughness: 1 });
 
-  const mats = { woodMat, steelMat, railMat, brassMat, darkMetal, blackMat, shellMat, floorMat, ceilingMat, mirrorMat, diffuserMat, downlightMat };
+  const mats = { woodMat, steelMat, railMat, brassMat, darkMetal, blackMat, shellMat, floorMat, ceilingMat, mirrorMat, diffuserMat, downlightMat, revealMat };
 
   /* ---------- floor (static) ---------- */
   const floor = new THREE.Group();
@@ -122,7 +124,7 @@ export function buildCab({ decay = 0, seed = 1 } = {}) {
       const p = box(g, 0.018, innerH - 0.28, pw - 0.012, woodMat, fx - sign * 0.009, 0.14 + (innerH - 0.28) / 2 + 0.02, zc);
       p.castShadow = false;
       // reveal (shadow gap) behind
-      box(g, 0.004, innerH - 0.28, 0.012, brassMat, fx - sign * 0.004, 0.16 + (innerH - 0.28) / 2, panelZ0 + pw * i);
+      box(g, 0.004, innerH - 0.28, 0.012, revealMat, fx - sign * 0.004, 0.16 + (innerH - 0.28) / 2, panelZ0 + pw * i);
     }
     // skirting (black) and crown (brass)
     box(g, 0.02, 0.14, D - front, blackMat, fx - sign * 0.01, 0.07, front + (D - front) / 2);
@@ -223,7 +225,7 @@ export function buildCab({ decay = 0, seed = 1 } = {}) {
     // outer skin and inner skin (door pocket between)
     for (const s of [-1, 1]) {
       box(g, secW + wall, innerH, 0.03, shellMat, s * (sideX + wall / 2), innerH / 2, 0.015);
-      const inner = box(g, secW, innerH - 0.14, 0.03, steelMat, s * sideX, 0.14 + (innerH - 0.14) / 2, front - 0.015);
+      const inner = box(g, secW, doorH - 0.14, 0.03, steelMat, s * sideX, 0.14 + (doorH - 0.14) / 2, front - 0.015); // up to the header, which has the same face
       inner.name = s < 0 ? 'front-left' : 'front-right';
       box(g, secW, 0.14, 0.03, blackMat, s * sideX, 0.07, front - 0.015);
       // jamb return (brushed steel edge of opening)
@@ -364,8 +366,6 @@ export function buildCab({ decay = 0, seed = 1 } = {}) {
   const fill = new THREE.PointLight(0xffe2c0, decay > 0 ? 0 : 1.1, 5, 2);
   fill.position.set(0, 1.3, 1.9);
   lights.add(fill);
-  const hemi = new THREE.HemisphereLight(0xfff0e0, 0x302820, decay > 0 ? 0.05 : 0.18);
-  lights.add(hemi);
   // spill from whatever lies beyond the doors
   const spill = new THREE.SpotLight(0xffffff, 0, 6, Math.PI * 0.42, 0.9, 1.5);
   spill.position.set(0, 1.8, -2.6);
@@ -388,16 +388,23 @@ export function buildCab({ decay = 0, seed = 1 } = {}) {
 
   /* ---------- api ---------- */
   const api = {
-    root, walls, ceiling, doors, panel, display, lights: { key, fill, hemi, spill, tubeLight }, mats, tube,
+    root, walls, ceiling, doors, panel, display, lights: { key, fill, spill, tubeLight }, mats, tube,
     doorOpen: 0,
     setDoors(t) {
       api.doorOpen = t;
       const e = t; // already eased by caller
       for (const d of [doors.left, doors.right]) d.position.x = THREE.MathUtils.lerp(d.userData.closedX, d.userData.openX, e);
     },
+    grid: null, // bounced light (core/gi.js), set by whoever puts the car in a world
+    level: 1, bounce: 1,
+    /** How much of the lamps' light the walls throw back: less as they fold away. */
+    setBounce(b) { api.bounce = b; if (api.grid) api.grid.level = api.level * b; },
     setLightLevel(k) {
-      key.intensity = 2.2 * k; fill.intensity = 1.1 * k; hemi.intensity = 0.18 * Math.max(k, 0.1);
-      diffuserMat.emissiveIntensity = 0.95 * k; downlightMat.emissiveIntensity = 6 * k;
+      api.level = k;
+      api.setBounce(api.bounce);
+      key.intensity = 3.4 * k; fill.intensity = 1.5 * k;
+      revealMat.emissiveIntensity = 1.7 * k;
+      diffuserMat.emissiveIntensity = 1.5 * k; downlightMat.emissiveIntensity = 6 * k;
     },
     /** 0 = assembled, 1 = fully unfolded flat. Staged: ceiling flaps, then walls. */
     unfold: 0,

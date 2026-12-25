@@ -1,4 +1,3 @@
-import * as THREE from 'three';
 
 /**
  * Soundscape of The Deep: pressure drone, distant rumble, the diver's own breath bubbles,

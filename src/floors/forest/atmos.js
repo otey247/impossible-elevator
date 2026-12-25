@@ -20,17 +20,12 @@ export function forestSky(env) {
       void main(){
         vec3 d = normalize(vDir);
         float y = max(d.y, 0.0);
-        vec3 top = vec3(0.22, 0.42, 0.85) * 1.45;
-        vec3 hor = vec3(0.86, 0.88, 0.84) * 1.4;
-        vec3 col = mix(hor, top, pow(y, 0.6));
+        // an early sky: pale and clear overhead, thick with lit vapour toward the sun
         float s = max(dot(d, uSunDir), 0.0);
-        col += vec3(1.0, 0.82, 0.56) * (pow(s, 14.0) * 0.9 + pow(s, 120.0) * 4.0);
-        col += vec3(30.0, 26.0, 20.0) * smoothstep(0.9996, 0.99975, s);
-        vec3 wp = cameraPosition + d * 1800.0;
-        float f = fogAmount(vec3(wp.x, cameraPosition.y + d.y * 1800.0, wp.z)) * 0.6;
-        // below ~35 degrees there is only more forest: deep blue-green haze
-        f = max(f, 1.0 - smoothstep(0.25, 0.75, d.y));
-        col = mix(col, fogColorFor(d), f);
+        vec3 col = mix(vec3(0.95, 1.05, 1.05), vec3(0.30, 0.50, 0.82), pow(y, 0.7)) * 1.1;
+        col += vec3(1.0, 0.74, 0.42) * (pow(s, 6.0) * 0.9 + pow(s, 40.0) * 2.5) + vec3(1.0, 0.86, 0.62) * pow(s, 700.0) * 14.0;
+        // low down there is only more forest: haze, brightest under the sun
+        col = mix(col, fogColorFor(d) * (1.0 + 1.6 * smoothstep(-0.05, 0.3, d.y)), 1.0 - smoothstep(0.16, 0.62, d.y));
         gl_FragColor = vec4(col, 1.0);
       }`,
     side: THREE.BackSide, depthWrite: false, fog: false,
@@ -45,7 +40,7 @@ export function forestSky(env) {
  * Volumetric light shafts: instanced cylindrical billboards aligned with the sun direction,
  * starting at each pool on the ground. Additive, Mie-boosted toward the sun, fading in fog.
  */
-export function lightShafts(env, shafts, noiseTex) {
+export function lightShafts(env, shafts) {
   const base = new THREE.PlaneGeometry(2, 1, 1, 12);
   base.translate(0, 0.5, 0);
   const g = new THREE.InstancedBufferGeometry();
@@ -60,7 +55,7 @@ export function lightShafts(env, shafts, noiseTex) {
   g.setAttribute('aPar', new THREE.InstancedBufferAttribute(par, 4));
   g.instanceCount = shafts.length;
   const mat = clipShader({
-    uniforms: { ...env.U, uNoise: { value: noiseTex }, uGain: { value: 1.0 } },
+    uniforms: { ...env.U },
     vertexShader: /* glsl */`
       ${env.GLSL}
       attribute vec3 aStart; attribute vec4 aPar;
@@ -80,22 +75,21 @@ export function lightShafts(env, shafts, noiseTex) {
       }`,
     fragmentShader: /* glsl */`
       ${env.GLSL}
-      uniform sampler2D uNoise; uniform float uGain;
       varying vec2 vUv; varying vec3 vW; varying float vFace; varying vec4 vPar;
       void main(){
         float x = vUv.x, y = vUv.y;
         float core = exp(-x * x * 4.0) - 0.02;
         float vf = smoothstep(0.0, 0.05, y) * (1.0 - smoothstep(0.35, 1.0, y));
         float dens = 0.12 + 0.88 * exp(-max(vW.y, 0.0) * 0.075);
-        float n = texture2D(uNoise, vec2(x * 0.12 + vPar.w, y * 2.2 * vPar.x / 60.0 - uTime * 0.012)).g;
-        float n2 = texture2D(uNoise, vec2(x * 0.07 - vPar.w, y * 0.6 + uTime * 0.006)).r;
+        float n = texture2D(uNoiseT, vec2(x * 0.12 + vPar.w, y * 2.2 * vPar.x / 60.0 - uTime * 0.012)).g;
+        float n2 = texture2D(uNoiseT, vec2(x * 0.07 - vPar.w, y * 0.6 + uTime * 0.006)).r;
         float streak = 0.35 + 1.1 * n * (0.6 + 0.8 * n2);
         vec3 vd = normalize(vW - cameraPosition);
         float cs = max(dot(vd, uSunDir), 0.0);
         float mie = 0.5 + 0.8 * pow(cs, 8.0) + 0.3 * pow(cs, 2.0);
         float dist = length(vW - cameraPosition);
         float near = smoothstep(0.5, 5.0, dist);
-        float a = max(core, 0.0) * vf * dens * streak * mie * vPar.z * pow(vFace, 0.5) * near * uGain;
+        float a = max(core, 0.0) * vf * dens * streak * mie * vPar.z * pow(vFace, 0.5) * near;
         a *= 1.0 - fogAmount(vW) * 0.95;
         gl_FragColor = vec4(uSunCol * a * 0.042, 1.0);
       }`,
@@ -165,7 +159,7 @@ export function dustMotes(env, { count = 2600, box = 26, height = 16, seed = 5 }
 }
 
 /** Low drifting mist banks: vertical soft billboards, lit by the canopy gobo. */
-export function mistBanks(env, items, noiseTex) {
+export function mistBanks(env, items) {
   const base = new THREE.PlaneGeometry(1, 1, 1, 1);
   base.translate(0, 0.5, 0);
   const g = new THREE.InstancedBufferGeometry();
@@ -178,7 +172,7 @@ export function mistBanks(env, items, noiseTex) {
   g.setAttribute('aS', new THREE.InstancedBufferAttribute(s, 4));
   g.instanceCount = items.length;
   const mat = clipShader({
-    uniforms: { ...env.U, uNoise: { value: noiseTex } },
+    uniforms: { ...env.U },
     vertexShader: /* glsl */`
       ${env.GLSL}
       attribute vec3 aC; attribute vec4 aS;
@@ -196,11 +190,10 @@ export function mistBanks(env, items, noiseTex) {
       }`,
     fragmentShader: /* glsl */`
       ${env.GLSL}
-      uniform sampler2D uNoise;
       varying vec2 vUv; varying vec3 vW; varying vec4 vS; varying float vLit;
       void main(){
-        float n = texture2D(uNoise, vUv * vec2(0.55, 0.3) + vec2(vS.z + uTime * 0.006, vS.z * 0.7)).r;
-        float n2 = texture2D(uNoise, vUv * vec2(1.3, 0.7) + vec2(-uTime * 0.01, vS.z)).g;
+        float n = texture2D(uNoiseT, vUv * vec2(0.55, 0.3) + vec2(vS.z + uTime * 0.006, vS.z * 0.7)).r;
+        float n2 = texture2D(uNoiseT, vUv * vec2(1.3, 0.7) + vec2(-uTime * 0.01, vS.z)).g;
         float shape = smoothstep(0.0, 0.3, vUv.x) * smoothstep(1.0, 0.7, vUv.x) * smoothstep(0.0, 0.25, vUv.y) * smoothstep(1.0, 0.35, vUv.y);
         float d = clamp((n * 0.75 + n2 * 0.45) * 1.6 - 0.55, 0.0, 1.0) * shape;
         float dist = length(vW - cameraPosition);
@@ -289,9 +282,9 @@ export function butterflies(env, items, wingTex) {
  * with sky gaps when looking down), sun glints in the canopy gaps, tea-dark body showing the lit
  * bed, drifting foam and soft edges that melt into the banks. uv.x across (0..1), uv.y = metres / 3.
  */
-export function creekWater(env, geometry, noiseTex) {
+export function creekWater(env, geometry) {
   const mat = clipShader({
-    uniforms: { ...env.U, uNoise: { value: noiseTex } },
+    uniforms: { ...env.U },
     vertexShader: /* glsl */`
       varying vec2 vUv; varying vec3 vW;
       void main(){
@@ -304,12 +297,11 @@ export function creekWater(env, geometry, noiseTex) {
       }`,
     fragmentShader: /* glsl */`
       ${env.GLSL}
-      uniform sampler2D uNoise;
       varying vec2 vUv; varying vec3 vW;
       float hgt(vec2 p){
-        float a = texture2D(uNoise, vec2(p.x * 0.35, p.y * 0.55 - uTime * 0.22)).g;
-        float b = texture2D(uNoise, vec2(p.x * 0.8 + 0.37, p.y * 1.3 - uTime * 0.41)).g;
-        float c = texture2D(uNoise, vec2(p.x * 1.9 + 0.11, p.y * 2.9 - uTime * 0.7)).g;
+        float a = texture2D(uNoiseT, vec2(p.x * 0.35, p.y * 0.55 - uTime * 0.22)).g;
+        float b = texture2D(uNoiseT, vec2(p.x * 0.8 + 0.37, p.y * 1.3 - uTime * 0.41)).g;
+        float c = texture2D(uNoiseT, vec2(p.x * 1.9 + 0.11, p.y * 2.9 - uTime * 0.7)).g;
         return a * 0.55 + b * 0.3 + c * 0.15;
       }
       void main(){
@@ -320,11 +312,7 @@ export function creekWater(env, geometry, noiseTex) {
         vec3 V = normalize(cameraPosition - vW);
         vec3 R = reflect(-V, N);
         float fres = 0.025 + 0.975 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
-        // reflected world: hazy forest near the horizon, dark canopy with sky gaps overhead
-        vec2 cp = vW.xz + R.xz / max(R.y, 0.08) * 40.0;
-        float gap = smoothstep(0.64, 0.86, texture2D(uNoise, cp * 0.006).r);
-        vec3 canopy = mix(vec3(0.012, 0.018, 0.012), vec3(0.3, 0.36, 0.42), gap);
-        vec3 refl = mix(fogColorFor(R) * 0.95, canopy, smoothstep(0.12, 0.55, R.y));
+        vec3 refl = mirrored(vW, R);
         // the banks (ferns, duff, roots) mirror dark along both edges; the open corridor shows the haze
         float bank = smoothstep(0.02, 0.36, min(vUv.x, 1.0 - vUv.x) + (h - 0.5) * 0.12);
         refl *= mix(0.12, 1.0, bank);
@@ -335,7 +323,7 @@ export function creekWater(env, geometry, noiseTex) {
         float spec = pow(max(dot(R, uSunDir), 0.0), 220.0) * 60.0 + pow(max(dot(R, uSunDir), 0.0), 24.0) * 0.6;
         col += uSunCol * spec * lit * 0.1;
         // drifting foam flecks and riffle lines
-        float f = texture2D(uNoise, vec2(vUv.x * 1.7 + 0.5, vUv.y * 3.5 - uTime * 0.55)).g;
+        float f = texture2D(uNoiseT, vec2(vUv.x * 1.7 + 0.5, vUv.y * 3.5 - uTime * 0.55)).g;
         float foam = smoothstep(0.74, 0.86, f * (0.7 + 0.6 * h)) * (0.35 + 0.65 * smoothstep(0.4, 0.0, abs(vUv.x - 0.5) - 0.1));
         col = mix(col, vec3(0.5, 0.52, 0.48) * (0.25 + lit * 1.5), foam * 0.32);
         float edge = smoothstep(0.0, 0.2, vUv.x) * smoothstep(1.0, 0.8, vUv.x);

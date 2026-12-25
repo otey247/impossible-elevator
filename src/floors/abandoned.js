@@ -5,7 +5,11 @@ import { Portal } from '../core/portal.js';
 import { buildCab, CAB } from '../cab/cab.js';
 import { bakeStatic } from './abandoned/bake.js';
 import { buildDressing, HATCH } from './abandoned/dressing.js';
-import { puddle, dust, godRay, sparks, shaftWalls } from './abandoned/fx.js';
+import { wetFloor, dust, sparks, shaftWalls } from './abandoned/fx.js';
+import { distanceOnly } from '../core/post.js';
+import { LightGrid, captureEnvironment } from '../core/gi.js';
+import { loadBytes } from '../core/assets.js';
+import lightUrl from '../assets/abandoned/light.bin?url';
 import { abandonedSound } from './abandoned/sound.js';
 import { canvas, tex, concreteCanvas } from './abandoned/textures.js';
 
@@ -16,10 +20,14 @@ export const meta = { id: '-3', label: '-3', level: -3, name: 'Decades Later', s
  * one dying fluorescent tube, and the emergency hatch hanging open onto a shaft that goes up
  * much further than any building could.
  */
+const GRID = { min: [-0.86, 0.08, -2.1], max: [0.86, 2.36, -0.2], res: [7, 8, 8], from: [-0.1, 1.3, -1.1], room: [[-0.95, 0, -2.2], [0.95, 2.45, -0.1]] };
+
+export const load = async () => ({ light: await loadBytes(lightUrl) });
+
 export function create(ctx) {
   const world = new World(meta.id, {
     movement: 'walk',
-    exposure: 0.8,
+    exposure: 1.2,
     bounds: 3,
     spill: new THREE.Color(0.55, 0.72, 1.0), spillIntensity: 0.4,
     bloom: { strength: 0.5, radius: 0.5, threshold: 0.95 },
@@ -38,8 +46,6 @@ export function create(ctx) {
   cab.display.update(0, 0);
   // lights the decayed car does not use (zero intensity, but they still cost shading)
   for (const l of [cab.lights.key, cab.lights.fill, cab.lights.spill]) { l.parent.remove(l); if (l.target) l.target.parent?.remove(l.target); }
-  cab.lights.hemi.intensity = 0.03;
-  cab.lights.hemi.color.set(0x8ea4c0);
   // the left ceiling flap is replaced by our own, with the escape hatch cut into it
   const flap = cab.ceiling.left.children[0];
   for (const c of [...flap.children]) flap.remove(c);
@@ -96,6 +102,9 @@ export function create(ctx) {
   farLamp.position.set(0.25, 168, -1.25); farLamp.rotation.x = Math.PI / 2; farLamp.scale.setScalar(16);
   world.add(farLamp);
 
+  // the terrazzo gives way to a drowned floor
+  cab.root.traverse((o) => { if (o.material === cab.mats.floorMat) o.visible = false; });
+
   // bake the whole car (and its leftover dressing) down to a few draw calls
   const keep = new Set([cab.tube]);
   bakeStatic(cab.root, { keep });
@@ -115,33 +124,61 @@ export function create(ctx) {
   doorSpill.position.set(0, 1.95, 0.9);
   doorSpill.target.position.set(0, 0.2, -1.8);
   scene.add(doorSpill, doorSpill.target);
-  scene.environment = ctx.cabEnv;
-  scene.environmentIntensity = 0.06;
+  shaftLight.castShadow = true; // the vines and the hatch cut it up
+  shaftLight.shadow.mapSize.set(1024, 1024);
+  shaftLight.shadow.camera.near = 4; shaftLight.shadow.camera.far = 11;
+  shaftLight.shadow.bias = -0.0008; shaftLight.shadow.radius = 3;
+  shaftLight.shadow.autoUpdate = false; shaftLight.shadow.needsUpdate = true;
 
   /* ---------------- fx ---------------- */
   const drop = { pos: new THREE.Vector3(HATCH.x0 + 0.035, 2.428, HATCH.cz + 0.05) };
-  const pud = puddle({
-    center: new THREE.Vector3(drop.pos.x + 0.08, 0, drop.pos.z - 0.02), size: new THREE.Vector2(0.62, 0.5),
-    tubeA: dress.tubeA, tubeB: dress.tubeB, hatch: new THREE.Vector3(HATCH.cx, 6, HATCH.cz), door: new THREE.Vector3(0, 1.2, 0.6),
-  });
-  pud.uniforms.uDripPos.value.set(drop.pos.x, drop.pos.z);
-  world.add(pud.mesh);
-  const pud2 = puddle({
-    center: new THREE.Vector3(-0.55, 0, -1.95), size: new THREE.Vector2(0.32, 0.22),
-    tubeA: dress.tubeA, tubeB: dress.tubeB, hatch: new THREE.Vector3(HATCH.cx, 6, HATCH.cz), door: new THREE.Vector3(0, 1.2, 0.6),
-  });
-  world.add(pud2.mesh);
+  const floor = wetFloor({ map: cab.mats.floorMat.map, drip: drop.pos, x: [-0.95, 0.95], z: [-2.2, -0.12] });
+  world.add(floor.mesh);
+  {
+    // the water shows the car upside down: a doorway onto itself, seen where the floor is wet
+    const under = new THREE.Matrix4().makeRotationX(-Math.PI / 2).setPosition(0, -0.002, -1.16);
+    const mirror = new Portal(world, under, 1.9, 2.08, { name: 'puddles', mirror: true, traversable: false, maxDepth: ctx.quality === 'low' ? 1 : 2 });
+    mirror.link = mirror;
+    const surface = distanceOnly(floor.mesh.geometry);
+    surface.renderOrder = floor.mesh.renderOrder + 0.5;
+    world.add(surface);
+  }
   const motes = dust({ count: 650, box: new THREE.Box3(new THREE.Vector3(-0.9, 0.05, -2.15), new THREE.Vector3(0.9, 2.4, -0.2)), beam: new THREE.Vector3(HATCH.cx, 0, HATCH.cz) });
   motes.uniforms.uTube.value.copy(dress.tubeCenter);
   world.add(motes.points);
-  const ray = godRay({ x: HATCH.cx, z: HATCH.cz, w: HATCH.x1 - HATCH.x0, d: HATCH.z1 - HATCH.z0, top: 2.45 });
-  world.add(ray.mesh);
   const spk = sparks(48);
   world.add(spk.points);
   // the water drop itself
   const dropMesh = new THREE.Mesh(new THREE.SphereGeometry(0.006, 8, 6), new THREE.MeshStandardMaterial({ color: 0x9fb8c8, roughness: 0.05, metalness: 0.2, emissive: new THREE.Color(0.25, 0.32, 0.4), envMapIntensity: 2 }));
   dropMesh.position.copy(drop.pos);
   world.add(dropMesh);
+
+  /* ---------------- bounced light and the air ---------------- */
+  const grid = new LightGrid(GRID, ctx.assets.light);
+  scene.add(grid);
+  world.gi = { spec: GRID, prepare() { for (const o of [motes.points, spk.points, farLamp]) o.visible = false; tubeLight.castShadow = true; tubeLight.shadow.bias = -0.002; tubeLight.shadow.camera.near = 0.08; tubeLight.intensity = 2.4; tubeMat.emissiveIntensity = 3.4; } };
+  tubeLight.intensity = 2.4;
+  scene.environment = captureEnvironment(ctx.renderer, ctx.pmrem, scene, GRID.from, { hide: [motes.points, spk.points] });
+  world.volume = {
+    far: 12, steps: 26,
+    uniforms: {
+      uTime: { value: 0 }, uTubeK: { value: 1 }, uDoorK: { value: 0 }, uTubeA: { value: dress.tubeA }, uTubeB: { value: dress.tubeB },
+      uHatch: { value: new THREE.Vector4(HATCH.cx, HATCH.cz, (HATCH.x1 - HATCH.x0) / 2, (HATCH.z1 - HATCH.z0) / 2) },
+    },
+    glsl: /* glsl */`
+      uniform float uTime, uTubeK, uDoorK; uniform vec3 uTubeA, uTubeB; uniform vec4 uHatch;
+      float curl(vec3 p) { return 0.6 + 0.4 * sin(p.x * 7.0 + 2.1 * sin(p.y * 2.3 + uTime * 0.21)) * sin(p.z * 6.0 - uTime * 0.13 + 1.7 * sin(p.y * 3.1 - p.x * 2.0)); }
+      vec4 volumeAt(vec3 p, vec3 dir) {
+        float d = 0.026 * curl(p), drop = 2.45 - p.y;
+        vec2 q = abs(p.xz - uHatch.xy - vec2(0.05, 0.12) * drop) / (uHatch.zw * (1.0 + 0.10 * max(drop, 0.0)));
+        vec3 l = vec3(0.50, 0.70, 1.05) * smoothstep(1.14, 0.78, max(q.x, q.y)) * (drop > 0.0 ? 4.2 : 1.6);
+        vec3 ab = uTubeB - uTubeA, v = p - uTubeA - ab * clamp(dot(p - uTubeA, ab) / dot(ab, ab), 0.0, 1.0);
+        if (drop > 0.0) l += vec3(0.70, 0.88, 1.0) * uTubeK * 0.22 / (dot(v, v) + 0.03);
+        l += vec3(1.0, 0.66, 0.36) * uDoorK * 0.7 * smoothstep(0.62, 0.2, abs(p.x) - p.z * -0.12) * smoothstep(-2.1, 0.0, p.z) * smoothstep(2.15, 1.6, p.y);
+        return vec4(l * d, d * 0.5);
+      }`,
+  };
+  world.grade = { contrast: 1.06, saturation: 1.08, shadows: new THREE.Color(0.92, 1.0, 1.1), highlights: new THREE.Color(1.0, 1.0, 1.0), aoRadius: 0.5 };
 
   /* ---------------- the landing (no gate here: the doorway is the car's own) ---------------- */
   const pm = new THREE.Matrix4().makeTranslation(0, CAB.doorH / 2, 0).multiply(new THREE.Matrix4().makeRotationY(Math.PI));
@@ -226,19 +263,20 @@ export function create(ctx) {
     tubeMat.emissiveIntensity = 0.08 + kk * 3.4;
     tubeMat.emissive.copy(glowBase).lerp(new THREE.Color(1.0, 0.55, 0.3), 1 - Math.min(1, kk * 4)); // the electrodes glow orange when it dies
     tubeLight.intensity = kk * 2.4;
-    scene.environmentIntensity = 0.015 + kk * 0.06;
+    grid.level = 0.42 + kk * 0.58; // the shaft light never fails
+    world.volume.uniforms.uTubeK.value = kk;
+    world.volume.uniforms.uTime.value = t;
     world.spillIntensity = 0.12 + kk * 0.38;
     snd.setTube(kk);
 
     /* the other car's warm light, through the jammed doors */
     doorSpill.intensity = landing.open * 2.6;
     motes.uniforms.uDoorK.value = landing.open;
-    pud.uniforms.uDoorK.value = pud2.uniforms.uDoorK.value = landing.open;
+    world.volume.uniforms.uDoorK.value = landing.open;
 
     /* shaders */
-    for (const p of [pud, pud2]) { p.uniforms.uTime.value = t; p.uniforms.uTubeK.value = kk; }
+    floor.uniforms.uTime.value = t;
     motes.uniforms.uTime.value = t; motes.uniforms.uK.value = kk;
-    ray.uniforms.uTime.value = t;
     shaft.uniforms.uK.value = kk;
     if (info.camera) {
       const s = (ctx.renderer.domElement.height / 2) / Math.tan(THREE.MathUtils.degToRad(info.camera.fov / 2));
@@ -260,7 +298,7 @@ export function create(ctx) {
       if (dropMesh.position.y < 0.01) {
         dropPhase = 'grow'; dropT = 0; dropNext = 1.2 + Math.random() * 2.6;
         dropMesh.position.copy(drop.pos);
-        pud.drip(t);
+        floor.drip(t);
         if (snd.ready) snd.drip();
       }
     }

@@ -1,159 +1,87 @@
 import * as THREE from 'three';
+import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Simplex, mulberry32 } from '../../core/noise.js';
-import { FERN_WIDTHS } from './textures.js';
+import { Build, bend } from './build.js';
+import { weldSeam } from './trees.js';
+import { UNDER } from './atlas.js';
 
 const TAU = Math.PI * 2;
 const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const UP = V(0, 1, 0);
 
 /**
- * A fern clump: a rosette of arching fronds. Each frond is a ribbon with a raised midrib
- * (arched cross-section) textured from the fern atlas. aSway = (along frond, phase).
+ * A crown of arching fronds, about a metre long. `kind`: 'sword' (evergreen, a skirt of last year's brown
+ * fronds below) or 'lady' (pale, lacy, upright). Fewer fronds and segments make the distant versions.
  */
-export function fernClumpGeometry({ fronds = 14, segs = 5, type = 'sword', seed = 1, size = 1, fold = true, fiddleheads = 0 }) {
-  const rnd = mulberry32(seed);
-  const pos = [], uv = [], col = [], sway = [], idx = [];
-  const up = new THREE.Vector3(0, 1, 0);
-  const across = fold ? 3 : 2;
+export function fernGeometry({ fronds = 20, segs = 6, kind = 'sword', seed = 1, fold = 0.35, wide = 1 } = {}) {
+  const rnd = mulberry32(seed), b = new Build({ sway: true }), lady = kind === 'lady';
   for (let f = 0; f < fronds; f++) {
-    const cell = type === 'lady' ? 2 : type === 'deer' ? 3 : (rnd() < 0.7 ? 0 : 1);
-    const az = (f / fronds) * TAU + (rnd() - 0.5) * 0.7;
-    const inner = rnd();
-    const elev = (type === 'deer' ? 60 : 72) * Math.PI / 180 - inner * 0.6;
-    const L = size * (type === 'lady' ? 0.85 + rnd() * 0.45 : type === 'deer' ? 0.45 + rnd() * 0.25 : 0.75 + rnd() * 0.55) * (1 - inner * 0.2);
-    const droopEnd = (type === 'lady' ? 0.25 : 0.55) + rnd() * 0.5 + inner * 0.3;
-    const halfW = FERN_WIDTHS[cell] * 0.5 * L;
-    const roll = (rnd() - 0.5) * 0.6;
-    const hdir = new THREE.Vector3(Math.cos(az), 0, Math.sin(az));
-    const side0 = new THREE.Vector3().crossVectors(up, hdir).normalize();
-    const p = new THREE.Vector3(hdir.x * 0.04 * size, 0.0, hdir.z * 0.04 * size);
-    const ds = L / segs;
-    const base = pos.length / 3;
-    const k = 0.78 + rnd() * 0.35 - inner * 0.1;
-    const yellow = type === 'sword' && inner > 0.85 && rnd() < 0.5 ? 1 : 0; // the odd old, yellowing frond
+    const ring = f / fronds, az = f * 2.39996 + rnd() * 0.4;
+    const dead = !lady && f < fronds * 0.14, cell = lady ? UNDER.lady : dead ? UNDER.swordDead : rnd() < 0.62 ? UNDER.sword : UNDER.swordB;
+    // young fronds stand in the middle, old ones lie out to the sides
+    const elev = dead ? 0.15 + rnd() * 0.25 : (lady ? 0.75 : 0.5) + ring * (lady ? 0.65 : 0.85) + (rnd() - 0.5) * 0.25, L = (lady ? 0.75 : 0.85) * (0.72 + rnd() * 0.45) * (dead ? 0.85 : 1);
+    const droop = (dead ? 1.0 : lady ? 0.8 : 1.35) * (0.75 + rnd() * 0.5), yaw = (rnd() - 0.5) * 0.7;
+    const pts = [V(Math.cos(az) * 0.035, 0, Math.sin(az) * 0.035)], sides = [], p = pts[0].clone();
     for (let s = 0; s <= segs; s++) {
-      const t = s / segs;
-      const ang = elev * (1 - Math.pow(t, 0.9)) - droopEnd * Math.pow(t, 1.6);
-      const tan = hdir.clone().multiplyScalar(Math.cos(ang)).addScaledVector(up, Math.sin(ang)).normalize();
-      const side = side0.clone().applyAxisAngle(tan, roll * t);
-      const nrm = new THREE.Vector3().crossVectors(side, tan).normalize();
-      const w = halfW;
-      const lift = fold ? w * 0.28 : 0;
-      const pts = fold
-        ? [p.clone().addScaledVector(side, -w), p.clone().addScaledVector(nrm, lift), p.clone().addScaledVector(side, w)]
-        : [p.clone().addScaledVector(side, -w), p.clone().addScaledVector(side, w)];
-      const us = fold ? [0, 0.5, 1] : [0, 1];
-      for (let a = 0; a < across; a++) {
-        pos.push(pts[a].x, pts[a].y, pts[a].z);
-        uv.push((cell + us[a]) / 4, Math.min(0.985, t * 0.98 + 0.004));
-        const shade = (0.72 + 0.28 * t) * k;
-        if (yellow) col.push(shade * 1.6, shade * 1.25, shade * 0.5);
-        else col.push(shade, shade, shade);
-        sway.push(t, f * 0.37 + rnd() * 0.2);
-      }
-      if (s < segs) p.addScaledVector(tan, ds);
+      const t = s / segs, a = elev - droop * Math.pow(t, 1.4), h = az + yaw * t * t, d = V(Math.cos(h) * Math.cos(a), Math.sin(a), Math.sin(h) * Math.cos(a));
+      sides.push(new THREE.Vector3().crossVectors(d, UP).normalize().applyAxisAngle(d, (rnd() - 0.5) * 0.25 + yaw * 0.5 * t));
+      if (s < segs) { p.addScaledVector(d, L / segs); pts.push(p.clone()); }
     }
-    for (let s = 0; s < segs; s++) for (let a = 0; a < across - 1; a++) {
-      const i0 = base + s * across + a, i1 = i0 + 1, i2 = i0 + across, i3 = i2 + 1;
-      idx.push(i0, i1, i2, i1, i3, i2);
-    }
+    const k = (dead ? 0.7 : 0.78 + ring * 0.3) * (0.88 + rnd() * 0.24);
+    const c = [cell[0] + (cell[4] - cell[0]) * (1 - wide), cell[1], cell[2], cell[3], cell[4], cell[5]];
+    b.card(UNDER, c, pts, sides, L / 1000, { col: [k * 0.42, k * 0.44, k * 0.42], tip: [k * 1.1, k * 1.08, k], fold, sway: [0, 1], ph: rnd(), up: 0.45 });
   }
-  // fiddleheads: young coiled croziers rising from the centre
-  for (let fh = 0; fh < fiddleheads; fh++) {
-    const az = rnd() * TAU, h = (0.25 + rnd() * 0.25) * size;
-    const base = pos.length / 3;
-    const segN = 10, radN = 4;
-    const ctr = [];
-    for (let s = 0; s <= segN; s++) {
-      const t = s / segN;
-      // straight stalk then a coil
-      if (t < 0.6) ctr.push(new THREE.Vector3(Math.cos(az) * t * 0.05, t / 0.6 * h, Math.sin(az) * t * 0.05));
-      else {
-        const u = (t - 0.6) / 0.4, a = u * Math.PI * 1.6, rr = 0.045 * size * (1 - u * 0.5);
-        ctr.push(new THREE.Vector3(Math.cos(az) * (0.03 + Math.sin(a) * rr), h + (1 - Math.cos(a)) * rr * 0.9 - (u > 0.5 ? (u - 0.5) * rr : 0), Math.sin(az) * (0.03 + Math.sin(a) * rr)));
-      }
-    }
-    for (let s = 0; s <= segN; s++) {
-      const c = ctr[s];
-      const tan = (s < segN ? ctr[s + 1].clone().sub(c) : c.clone().sub(ctr[s - 1])).normalize();
-      const sd = new THREE.Vector3().crossVectors(tan, new THREE.Vector3(Math.sin(az), 0, -Math.cos(az))).normalize();
-      const nn = new THREE.Vector3().crossVectors(sd, tan).normalize();
-      const r = 0.008 * size * (s / segN > 0.6 ? 1.6 : 1);
-      for (let j = 0; j <= radN; j++) {
-        const a = (j / radN) * TAU;
-        const v = sd.clone().multiplyScalar(Math.cos(a)).addScaledVector(nn, Math.sin(a));
-        pos.push(c.x + v.x * r, c.y + v.y * r, c.z + v.z * r);
-        uv.push(0.5 / 4, 0.02); // rachis colour of cell 0
-        col.push(1.1, 1.0, 0.7);
-        sway.push((s / segN) * 0.6, fh);
-      }
-    }
-    for (let s = 0; s < segN; s++) for (let j = 0; j < radN; j++) {
-      const a = base + s * (radN + 1) + j, b = a + 1, c = a + radN + 1, d = c + 1;
-      idx.push(a, c, b, b, c, d);
-    }
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-  g.setAttribute('aSway', new THREE.Float32BufferAttribute(sway, 2));
-  g.setIndex(idx);
-  g.computeVertexNormals();
-  // bias normals upward a little: reads as a soft canopy of leaves rather than flat ribbons
-  const n = g.attributes.normal, v = new THREE.Vector3();
-  for (let i = 0; i < n.count; i++) { v.fromBufferAttribute(n, i); v.y += 0.35; v.normalize(); n.setXYZ(i, v.x, v.y, v.z); }
-  return g;
+  return b.geometry();
 }
 
-/** Slightly domed card lying on the ground (sorrel patches). */
-/** A patch of redwood sorrel: trefoils on invisible stalks at varying heights (2x2 atlas cells). */
-export function sorrelClumpGeometry({ leaves = 12, seed = 1, radius = 0.26 } = {}) {
-  const rnd = mulberry32(seed);
-  const pos = [], uv = [], nrm = [], sway = [], idx = [];
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), v = new THREE.Vector3(), n = new THREE.Vector3();
+/** A patch of redwood sorrel: trefoils on short stalks at different heights, tilted every way. */
+export function sorrelGeometry({ leaves = 11, radius = 0.32, size = 0.085, seed = 1 } = {}) {
+  const rnd = mulberry32(seed), b = new Build({ sway: true });
   for (let i = 0; i < leaves; i++) {
-    const r = Math.sqrt(rnd()) * radius, a = rnd() * Math.PI * 2;
-    const h = 0.03 + rnd() * 0.12;
-    const s = 0.075 + rnd() * 0.055;
-    e.set((rnd() - 0.5) * 0.7, rnd() * Math.PI * 2, (rnd() - 0.5) * 0.7, 'YXZ');
-    q.setFromEuler(e);
-    m.compose(new THREE.Vector3(Math.cos(a) * r, h, Math.sin(a) * r), q, new THREE.Vector3(s, s, s));
-    const cell = Math.floor(rnd() * 4), cu = (cell % 2) * 0.5, cv = cell < 2 ? 0.5 : 0.0;
-    const base = pos.length / 3;
-    for (const [px, pz, u, w] of [[-0.5, -0.5, 0, 0], [0.5, -0.5, 1, 0], [-0.5, 0.5, 0, 1], [0.5, 0.5, 1, 1]]) {
-      v.set(px, -0.12 * (px * px + pz * pz), pz).applyMatrix4(m);
-      pos.push(v.x, v.y, v.z);
-      n.set(0, 1, 0).applyQuaternion(q);
-      nrm.push(n.x * 0.5, 0.85, n.z * 0.5);
-      uv.push(cu + u * 0.5, cv + (1 - w) * 0.5);
-      sway.push(h / 0.15, rnd());
-    }
-    idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+    const r = Math.sqrt((i + 0.5) / leaves) * radius, a = i * 2.39996 + rnd() * 0.8, h = 0.035 + rnd() * 0.10, s = size * (0.65 + rnd() * 0.75);
+    const cell = [UNDER.sorrelA, UNDER.sorrelA, UNDER.sorrelB, UNDER.sorrelC][Math.floor(rnd() * 4)], ya = rnd() * TAU, tilt = (rnd() - 0.5) * 0.9;
+    const t = V(Math.cos(ya), Math.sin(tilt) * 0.8, Math.sin(ya)).normalize(), c = V(Math.cos(a) * r, h, Math.sin(a) * r), side = new THREE.Vector3().crossVectors(t, UP).normalize(); side.y += (rnd() - 0.5) * 0.7; side.normalize();
+    const k = 0.72 + rnd() * 0.4 + h * 2;
+    b.card(UNDER, cell, [c.clone().addScaledVector(t, -s / 2), c.clone().addScaledVector(t, s / 2)], [side], s / 238, { col: [k, k, k], sway: [0.4 + h * 3, 0.4 + h * 3], ph: rnd(), up: 0.8 });
   }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  g.setAttribute('aSway', new THREE.Float32BufferAttribute(sway, 2));
-  g.setIndex(idx);
-  const na = g.attributes.normal;
-  for (let i = 0; i < na.count; i++) { v.fromBufferAttribute(na, i).normalize(); na.setXYZ(i, v.x, v.y, v.z); }
-  return g;
+  return b.geometry();
 }
-export function groundCardGeometry() {
-  const g = new THREE.PlaneGeometry(1, 1, 2, 2);
-  g.rotateX(-Math.PI / 2);
-  const p = g.attributes.position;
-  const sway = [];
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i), z = p.getZ(i);
-    const r = Math.hypot(x, z);
-    p.setY(i, 0.06 * (1 - r * 1.6));
-    sway.push(r, 0);
+
+/** Evergreen huckleberry, a metre or so across: wiry stems with flat leafy twigs in every direction. */
+export function huckleberryGeometry({ twigs = 26, seed = 1, segs = 2 } = {}) {
+  const rnd = mulberry32(seed), b = new Build({ sway: true });
+  for (let i = 0; i < twigs; i++) {
+    const az = i * 2.39996 + rnd(), f = (i + 0.5) / twigs, h = 0.05 + 0.62 * f, r = 0.10 + 0.22 * Math.sin(Math.PI * Math.min(1, f + 0.15)) * rnd(), el = 0.35 + f * 0.75 + (rnd() - 0.5) * 0.5;
+    const d = V(Math.cos(az) * Math.cos(el), Math.sin(el), Math.sin(az) * Math.cos(el)), p = V(Math.cos(az) * r, h, Math.sin(az) * r), L = 0.42 + rnd() * 0.3;
+    const side = new THREE.Vector3().crossVectors(d, UP).normalize().applyAxisAngle(d, (rnd() - 0.5) * 1.2), pts = [];
+    for (let s = 0; s <= segs; s++) { const t = s / segs; pts.push(p.clone().addScaledVector(d, L * t).add(V(0, -0.16 * L * t * t, 0))); }
+    const k = 0.55 + 0.5 * f + rnd() * 0.15;
+    b.card(UNDER, i % 2 ? UNDER.huckA : UNDER.huckB, pts, [side], L / 505, { col: [k * 0.7, k * 0.7, k * 0.7], tip: [k * 1.15, k * 1.1, k], fold: 0.18, sway: [0.1 + f * 0.3, 0.8], ph: rnd(), up: 0.5 });
   }
-  g.setAttribute('aSway', new THREE.Float32BufferAttribute(sway, 2));
-  g.computeVertexNormals();
-  return g;
+  return b.geometry();
+}
+
+/** A few dead leaves and shed sprays lying just proud of the ground. */
+export function litterGeometry(seed = 1) {
+  const rnd = mulberry32(seed), b = new Build({ sway: true });
+  for (let i = 0; i < 7; i++) {
+    const a = rnd() * TAU, r = Math.sqrt(rnd()) * 0.5, y = rnd() * TAU, s = 0.06 + rnd() * 0.05, t = V(Math.cos(y), (rnd() - 0.5) * 0.5, Math.sin(y)).normalize(), c = V(Math.cos(a) * r, 0.018 + rnd() * 0.012, Math.sin(a) * r);
+    const side = new THREE.Vector3().crossVectors(t, UP).normalize(), k = 0.7 + rnd() * 0.7;
+    b.card(UNDER, UNDER.leaf, [c.clone().addScaledVector(t, -s / 2), c.clone().add(V(0, 0.012 * rnd(), 0)), c.clone().addScaledVector(t, s / 2)], [side], s / 238, { col: [k, k * (0.8 + rnd() * 0.45), k * 0.8], up: 0.6 });
+  }
+  const y = rnd() * TAU, d = V(Math.cos(y), 0, Math.sin(y)), L = 0.45 + rnd() * 0.25; // a fallen frond
+  b.card(UNDER, UNDER.swordDead, [V(0, 0.02, 0), d.clone().multiplyScalar(L / 2).add(V(0, 0.05, 0)), d.clone().multiplyScalar(L).add(V(0, 0.015, 0))], [new THREE.Vector3().crossVectors(d, UP)], L / 1000, { col: [0.75, 0.72, 0.7], up: 0.6 });
+  return b.geometry();
+}
+
+/** A storm-felled bough, about 1 unit long: crooked, forked, snapped at the thick end. */
+export function stickGeometry(seed = 1) {
+  const rnd = mulberry32(seed), b = new Build({ alpha: true }), j = (k) => (rnd() - 0.5) * k;
+  const main = bend(V(0, 0.03, 0), V(0.5, 0.06 + rnd() * 0.05, j(0.3)), V(1, 0.02, j(0.35)), 6); for (const p of main) p.add(V(0, j(0.02), j(0.03)));
+  b.tube(main, 0.030, 0.007, { sides: 6, col: [0.75, 0.72, 0.7], moss: 0.75, grain: 3, top: 0.7 });
+  for (let i = 1; i < 6; i++) if (rnd() < 0.62) { const p = main[i], sd = rnd() < 0.5 ? -1 : 1, l = 0.12 + rnd() * 0.25; b.tube(bend(p, p.clone().add(V(l * 0.6, l * 0.3 * rnd(), sd * l * 0.4)), p.clone().add(V(l, l * (rnd() * 0.5 - 0.05), sd * l)), 2), 0.011, 0.003, { sides: 4, col: [0.7, 0.68, 0.66], moss: 0.5, grain: 3 }); }
+  return b.geometry();
 }
 
 /** A small mushroom (stem + cap), vertex coloured, base at the origin. */
@@ -169,7 +97,7 @@ export function mushroomGeometry(seed = 1) {
     prof.push(new THREE.Vector2(Math.sin(t * Math.PI * 0.5) * 0.05 + 0.002, Math.cos(t * Math.PI * 0.5) * 0.028));
   }
   prof.push(new THREE.Vector2(0.046, -0.004), new THREE.Vector2(0.012, 0.0));
-  const cap = new THREE.LatheGeometry(prof.reverse(), 12);
+  const cap = new THREE.LatheGeometry(prof.reverse(), 9);
   cap.translate(0, 0.088, 0);
   parts.push([cap, null]);
   const geos = [];
@@ -201,7 +129,7 @@ export function bracketGeometry() {
   for (let i = 0; i < p.count; i++) {
     const r = Math.hypot(p.getX(i), p.getZ(i)) / 0.2;
     const band = 0.5 + 0.5 * Math.sin(r * 22);
-    const c = r > 0.9 ? [0.95, 0.88, 0.7] : [0.55 + band * 0.12, 0.38 + band * 0.08, 0.22];
+    const c = r > 0.93 ? [0.50, 0.42, 0.29] : [0.17 + band * 0.12, 0.095 + band * 0.075, 0.045 + band * 0.035];
     col[i * 3] = c[0]; col[i * 3 + 1] = c[1]; col[i * 3 + 2] = c[2];
   }
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
@@ -212,7 +140,7 @@ export function bracketGeometry() {
 /**
  * Huge fallen nurse log along +x (axis at y=0, z=0), hollow broken end at x=0.
  */
-export function logGeometry({ L = 32, R = 1.4, seed = 5, radial = 56, segs = 64 }) {
+export function logGeometry({ L = 32, R = 1.4, seed = 5, radial = 64, segs = 72 }) {
   const sx = new Simplex(seed);
   const rnd = mulberry32(seed);
   const prof = [];
@@ -221,8 +149,8 @@ export function logGeometry({ L = 32, R = 1.4, seed = 5, radial = 56, segs = 64 
   for (let i = 0; i <= segs; i++) { const t = i / segs; prof.push([0.15 + t * (L - 0.15), 1 - 0.18 * t, 2]); }
   prof.push([L + 0.05, 0.75, 3], [L + 0.12, 0.35, 3], [L + 0.1, 0.02, 3]);
   const P = prof.length, row = radial + 1;
-  const pos = new Float32Array(P * row * 3), uv = new Float32Array(P * row * 2), col = new Float32Array(P * row * 3);
-  const uRep = Math.max(1, Math.round((TAU * R) / 1.25));
+  const pos = new Float32Array(P * row * 3), uv = new Float32Array(P * row * 2), col = new Float32Array(P * row * 4);
+  const uRep = Math.max(1, Math.round((TAU * R) / 2));
   for (let k = 0; k < P; k++) {
     const [x0, rf, kind] = prof[k];
     for (let j = 0; j <= radial; j++) {
@@ -238,71 +166,62 @@ export function logGeometry({ L = 32, R = 1.4, seed = 5, radial = 56, segs = 64 
       }
       if (kind === 1 || (kind === 2 && x0 < 0.6)) {
         // jagged splintered rim
-        const jag = (sx.noise2(th * 3.0, 1.3) * 0.5 + 0.5) * 0.9 + Math.pow(Math.abs(sx.noise2(th * 9.0, 4.1)), 2) * 1.2;
+        const jag = (sx.noise2(th * 3.0, 1.3) * 0.5 + 0.5) * 0.45 + Math.pow(Math.abs(sx.noise2(th * 11.0, 4.1)), 1.5) * 1.0;
         x = x0 - jag * (kind === 1 ? 1 : 0.6) * (x0 < 0.6 ? 1 : 0);
       }
       if (kind === 0) { r += sx.noise3(c * 2, s * 2, x * 0.5) * 0.06; }
       if (kind === 3) { x += sx.noise2(th * 2, 7.7) * 0.15; }
       const i = k * row + j;
       pos[i * 3] = x; pos[i * 3 + 1] = s * r; pos[i * 3 + 2] = c * r;
-      uv[i * 2] = (j / radial) * uRep; uv[i * 2 + 1] = x / 2.5;
+      uv[i * 2] = (j / radial) * uRep; uv[i * 2 + 1] = x / 4;
       let cc = [1, 1, 1];
       if (kind === 0) cc = [0.42, 0.25, 0.2];
       else if (kind === 1) cc = [1.25, 0.82, 0.62];
       else if (kind === 3) cc = [0.8, 0.6, 0.5];
-      const under = smooth(0.2, -0.6, s); // darker underneath
-      col[i * 3] = cc[0] * (1 - under * 0.5); col[i * 3 + 1] = cc[1] * (1 - under * 0.5); col[i * 3 + 2] = cc[2] * (1 - under * 0.5);
+      const under = 1 - 0.5 * smooth(0.2, -0.6, s), o = i * 4; // darker underneath, moss along the top
+      col[o] = cc[0] * under; col[o + 1] = cc[1] * under; col[o + 2] = cc[2] * under;
+      col[o + 3] = kind === 2 ? smooth(-0.35, 0.75, s + 0.45 * sx.noise3(c * 1.5, s * 1.5, x * 0.35)) * 1.25 * smooth(0.1, 1.4, x0) : 0;
     }
   }
   const idx = [];
   for (let k = 0; k < P - 1; k++) for (let j = 0; j < radial; j++) {
     const a = k * row + j, b = a + 1, c = a + row, d = c + 1;
-    idx.push(a, b, c, b, d, c);
+    idx.push(a, c, b, b, c, d);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 4));
   g.setIndex(idx);
   g.computeVertexNormals();
-  const n = g.attributes.normal;
-  for (let k = 0; k < P; k++) {
-    const a = k * row, b = a + radial;
-    const x = n.getX(a) + n.getX(b), y = n.getY(a) + n.getY(b), z = n.getZ(a) + n.getZ(b);
-    const l = Math.hypot(x, y, z) || 1;
-    n.setXYZ(a, x / l, y / l, z / l); n.setXYZ(b, x / l, y / l, z / l);
-  }
+  weldSeam(g, P - 1, row);
   return g;
 }
 
-/** Rounded mossy boulder. */
-export function rockGeometry(seed = 3, detail = 3) {
-  const sx = new Simplex(seed);
-  const g = new THREE.IcosahedronGeometry(1, detail);
-  const p = g.attributes.position, v = new THREE.Vector3();
+/** Rounded boulder, smooth shaded. */
+export function rockGeometry(seed = 3, detail = 4) {
+  const sx = new Simplex(seed), ico = new THREE.IcosahedronGeometry(1, detail);
+  ico.deleteAttribute('uv'); ico.deleteAttribute('normal');
+  const g = mergeVertices(ico), p = g.attributes.position, v = new THREE.Vector3();
   for (let i = 0; i < p.count; i++) {
     v.fromBufferAttribute(p, i);
-    const d = 1 + sx.noise3(v.x * 1.2, v.y * 1.2, v.z * 1.2) * 0.22 + sx.noise3(v.x * 3, v.y * 3, v.z * 3) * 0.07;
-    v.multiplyScalar(d);
-    v.y = v.y > 0 ? v.y * 0.75 : v.y * 0.5;
-    p.setXYZ(i, v.x, v.y, v.z);
+    v.multiplyScalar(1 + sx.noise3(v.x * 1.2, v.y * 1.2, v.z * 1.2) * 0.24 + sx.noise3(v.x * 3, v.y * 3, v.z * 3) * 0.08 + sx.noise3(v.x * 7, v.y * 7, v.z * 7) * 0.02);
+    p.setXYZ(i, v.x, v.y * (v.y > 0 ? 0.75 : 0.5), v.z);
   }
   g.computeVertexNormals();
-  const uv = g.attributes.uv;
-  for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) * 0.5 + p.getZ(i) * 0.2, p.getY(i) * 0.5);
   return g;
 }
 
 /**
  * Ground: polar grid, dense near the centre. Vertex colour rgb = tint, a = moss amount.
  */
-export function groundGeometry(heightFn, colorFn, { radius = 320, rings = 150, seg = 220 } = {}) {
+export function groundGeometry(heightFn, colorFn, { radius = 320, rings = 150, seg = 220, near = 0.35 } = {}) {
   const pos = [], col = [], idx = [];
   pos.push(0, heightFn(0, 0), 0);
   const c0 = colorFn(0, 0); col.push(c0[0], c0[1], c0[2], c0[3]);
   for (let i = 1; i <= rings; i++) {
     const t = i / rings;
-    const r = radius * (0.35 * t + 0.65 * t * t * t) + 0.0;
+    const r = radius * (near * t + (1 - near) * t * t * t);
     for (let j = 0; j < seg; j++) {
       const a = (j / seg) * TAU;
       const x = Math.cos(a) * r, z = Math.sin(a) * r;
@@ -321,9 +240,6 @@ export function groundGeometry(heightFn, colorFn, { radius = 320, rings = 150, s
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
-  const uv = [];
-  for (let i = 0; i < pos.length; i += 3) uv.push(pos[i] / 3.2, pos[i + 2] / 3.2);
-  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   g.setIndex(idx);
   g.computeVertexNormals();
   return g;

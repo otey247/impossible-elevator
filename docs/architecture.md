@@ -1,6 +1,6 @@
 # Architecture
 
-The app is one page with no server. Vite bundles the source, recorded sound and generated textures into a single HTML file.
+The app is one page with no server. Vite bundles the source, recorded sound, models and textures into a single HTML file.
 
 ![Architecture diagram: the interface and the player drive the elevator, which links the car door to one of eight floors. The portal renderer draws the car and the linked floor, and audio follows the same link](readme/assets/architecture.svg)
 
@@ -8,13 +8,15 @@ The app is one page with no server. Vite bundles the source, recorded sound and 
 
 | Component | Source | Responsibility |
 | --- | --- | --- |
-| Main loop | `src/main.js` | Loads the floors, steps the simulation, draws, adapts resolution, reports failures |
+| Main loop | `src/main.js` | Loads the floors, steps the simulation, draws, adapts quality, reports failures |
 | Interface | `src/ui/` | Start screen, floor list, menu, captions, messages. Plain HTML over the canvas |
 | Settings | `src/core/settings.js` | Preferences and visited floors, saved in the browser |
 | Player | `src/core/player.js` | Look, walk, swim and low gravity, collisions, pressing, crossing doorways |
 | Elevator | `src/cab/elevator.js` | Buttons, doors, rides, announcements, the reveal of floor 13 |
 | Car | `src/cab/cab.js` | The elevator model, button panel and floor indicator |
-| Portals | `src/core/portal.js`, `renderer.js` | Doorway geometry, stencil passes, bloom and color grading |
+| Portals | `src/core/portal.js`, `renderer.js` | Doorway geometry and stencil passes |
+| Image | `src/core/post.js` | Contact shading, volumetric light, bloom and per-world color. See [Graphics and light](graphics.md) |
+| Bounced light | `src/core/gi.js` | Baked light grids and captured reflections for the interiors |
 | Floors | `src/floors/` | One module per floor. See the [floor guide](FLOOR_GUIDE.md) |
 | Doorways | `src/core/doorways.js`, `landing.js` | Doors between floors (2 and 7, 9 and 12, 21 and 44) and the elevator door on each floor |
 | Floor 13 | `src/finale/` | The unfolding car, the endless building, and the way out of the sequence |

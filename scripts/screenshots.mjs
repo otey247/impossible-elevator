@@ -26,6 +26,8 @@ async function open(options, visited = []) {
 }
 const advance = (page, sec) => page.evaluate((s) => window.__advance(s, 1 / 20), sec);
 const press = (page, id) => page.evaluate((i) => window.__app.app.elevator.press(i), id);
+/** Show the large floor title again: it fades by the clock, and software rendering is slow. */
+const card = (page) => page.evaluate(() => { const { app, hud } = window.__app; hud.floorCard(app.elevator.current); });
 async function save(page, name) {
   await page.waitForTimeout(400);
   await page.screenshot({ path: `${OUT}/${name}.png` });
@@ -50,8 +52,8 @@ const shots = {
   async hero() {
     const p = await open(HERO, ['L', '2', '9']);
     await press(p, '7');
-    await advance(p, Number(process.env.AT || 14.5)); // the whale crosses the doorway now and then
-    await p.evaluate(() => { const { app, hud } = window.__app; hud.floorCard(app.elevator.current); });
+    await advance(p, Number(process.env.AT || 12.4)); // the whale crosses the doorway now and then
+    await card(p);
     await save(p, 'hero');
   },
   async 'feature-floor-list'() {
@@ -67,7 +69,7 @@ const shots = {
   async 'feature-floor-13'() {
     const p = await open(WIDE, ['L', '2', '7', '12']);
     await press(p, '13');
-    await advance(p, Number(process.env.AT || 52));
+    await advance(p, Number(process.env.AT || 36));
     await save(p, 'feature-floor-13');
   },
   async 'phone-start'() {
@@ -76,7 +78,7 @@ const shots = {
     await p.waitForSelector('#start.ready', { timeout: 90000 });
     await save(p, 'phone-start');
   },
-  async 'phone-cab'() { const p = await open(PHONE, ['L']); await press(p, '2'); await advance(p, 10); await p.waitForTimeout(7000); await save(p, 'phone-cab'); },
+  async 'phone-cab'() { const p = await open(PHONE, ['L']); await press(p, '2'); await advance(p, 10); await p.waitForTimeout(7000); await card(p); await save(p, 'phone-cab'); },
   async 'phone-floors'() { const p = await open(PHONE, ['L', '2', '7']); await advance(p, 0.2); await p.waitForTimeout(6000); await p.tap('#btn-floors'); await save(p, 'phone-floors'); },
 };
 for (const [name, run] of Object.entries(shots)) if (!names.length || names.includes(name)) await run();

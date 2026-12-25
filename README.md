@@ -10,15 +10,15 @@ Press a floor button and the doors open on a redwood forest, a sunken temple or 
 
 ## See it in action
 
-![Inside the elevator at floor 7, with the doors open on a sandy sea floor where a whale and a manta ray swim past, and the button panel on the right wall](docs/readme/assets/hero.webp)
+![Inside the elevator at floor 7, with the doors open on a sandy sea floor where a whale swims past coral and sunken columns, and the button panel on the right wall](docs/readme/assets/hero.webp)
 
 | Choose a floor | Walk out into it |
 | --- | --- |
-| ![The floor list with nine floors from 44 to -3, showing which are visited, which is new and where you are](docs/readme/assets/feature-floor-list.webp) | ![Redwood forest on floor 2 with sunlight between the trunks and ferns on the ground](docs/readme/assets/feature-old-growth.webp) |
+| ![The floor list with nine floors from 44 to -3, showing which are visited, which is new and where you are](docs/readme/assets/feature-floor-list.webp) | ![Redwood forest on floor 2 with low sun shining through mist, ferns along the path and a distant doorway glowing blue](docs/readme/assets/feature-old-growth.webp) |
 | **Floor 12, Low Orbit** | **Floor 21, The Infinite Library** |
-| ![The Earth at sunrise seen from a station deck on floor 12, with an aurora on the horizon](docs/readme/assets/feature-low-orbit.webp) | ![A library atrium on floor 21 with books flying overhead](docs/readme/assets/feature-library.webp) |
+| ![The Earth at sunrise seen from a station deck on floor 12, with a solar panel on the right](docs/readme/assets/feature-low-orbit.webp) | ![A library atrium on floor 21 with lamplit shelves on every side and books flying overhead](docs/readme/assets/feature-library.webp) |
 | **Floor 13, after three floors** | **On a phone** |
-| ![The elevator unfolded flat on floor 13, with a miniature building of elevator shafts standing on its floor](docs/readme/assets/feature-floor-13.webp) | ![Three phone screens: the start screen, the doors open on floor 2, and the floor list](docs/readme/assets/feature-phone.webp) |
+| ![The unfolded elevator on floor 13, surrounded by a city of elevator shafts at night with lit doorways and a mirror-like ground](docs/readme/assets/feature-floor-13.webp) | ![Three phone screens: the start screen, the doors open on floor 2, and the floor list](docs/readme/assets/feature-phone.webp) |
 
 A complete visit:
 
@@ -32,9 +32,10 @@ A complete visit:
 - **Eight floors and a hidden ninth:** a lobby, forest, sea floor, salt flat, orbit, library, polar night, the same elevator decades later, and floor 13.
 - **Continuous doorways:** the view through every door is the real place behind it, seen from where you stand. Six floors also connect directly to each other.
 - **A way to play for each input:** mouse, keyboard alone, touch, or single clicks without dragging.
+- **Light that behaves like light:** sun shafts, sea haze and lamplight fill each place, floors reflect the room above them, and every world keeps its own exposure when seen through a door.
 - **Sound that follows the doors:** each floor is heard through the doorway before you walk in. Recorded announcements have captions.
 - **Comfort settings:** reduce motion and flicker, captions, sound and look speed. The first follows your system setting until you change it.
-- **One file to share:** the build is a single HTML page of about 1.9 MB with all code, sound and textures inside.
+- **One file to share:** the build is a single HTML page of about 11 MB with all code, sound, models and textures inside.
 
 ## Quick start
 
@@ -60,7 +61,7 @@ For versions and browser requirements, see [Prerequisites and compatibility](#pr
 | Node.js | 20.19 or later, or 22.12 or later (required by Vite 8). Checked with 22.23 |
 | Package manager | npm, using the included `package-lock.json` |
 | Browser | WebGL 2 with a stencil buffer. Checked in Chromium. Firefox and Safari have not been checked |
-| Graphics | A dedicated or recent integrated GPU is recommended. Resolution drops automatically when the frame rate stays below 40 |
+| Graphics | A dedicated or recent integrated GPU is recommended. Resolution, then detail, drops automatically when the frame rate stays below 40 |
 | Services | None |
 
 Three.js is held to version 0.186 because the portal cameras depend on how that version builds view matrices. See [Portal cameras](docs/architecture.md#portal-cameras) before upgrading.
@@ -69,9 +70,9 @@ Three.js is held to version 0.186 because the portal cameras depend on how that 
 
 ![Architecture diagram: the interface and the player drive the elevator, which links the car door to one of eight floors. The portal renderer draws the car and the linked floor, and audio follows the same link](docs/readme/assets/architecture.svg)
 
-The elevator is a state machine that decides which floor sits behind the car door. The renderer masks each visible doorway into the stencil buffer and draws the linked world through a matching camera, up to three doorways deep. The player moves between worlds by crossing a doorway plane, so there is nothing to load on the way.
+The elevator is a state machine that decides which floor sits behind the car door. The renderer masks each visible doorway into the stencil buffer and draws the linked world through a matching camera, up to three doorways deep. The player moves between worlds by crossing a doorway plane, so there is nothing to load on the way. Light, haze and color are worked out per pixel for the world each pixel belongs to.
 
-For component responsibilities and decisions, see [Architecture](docs/architecture.md).
+For component responsibilities and decisions, see [Architecture](docs/architecture.md). For lighting and image quality, see [Graphics and light](docs/graphics.md).
 
 ## Development and testing
 
@@ -103,7 +104,7 @@ There are no environment variables, accounts or servers. URL flags change what l
 | `?only=2,7` | No | Load only these floors |
 | `?floor=21` | No | Start in the elevator at this floor with the doors open |
 | `?at=21` | No | Start standing on this floor |
-| `?q=low` | No | Render at one pixel per CSS pixel |
+| `?q=low` | No | Simplest lighting, at one pixel per CSS pixel. Also `medium` and `high` |
 
 **Stored data:** settings and visited floors are kept in this browser's local storage. **Clear visited floors** in the menu resets the visits. The app does not send them anywhere.
 
@@ -114,6 +115,7 @@ See [Configuration](docs/configuration.md) for every flag and setting.
 ## Documentation and support
 
 - [Architecture and technical decisions](docs/architecture.md)
+- [Graphics, light and asset credits](docs/graphics.md)
 - [Configuration reference](docs/configuration.md)
 - [Troubleshooting](docs/troubleshooting.md)
 - [How to add a floor](docs/FLOOR_GUIDE.md)

@@ -1,9 +1,5 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { Pass, FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { createIdMaterial } from './post.js';
 
 const _frustum = new THREE.Frustum();
 const _pm = new THREE.Matrix4();
@@ -78,7 +74,15 @@ export class PortalRenderer {
     });
     this.fsMaskScene = new THREE.Scene();
     this.fsMaskScene.add(this.fsMask);
-    [this.fsScene, this.fsMaskScene].forEach((s) => { s.matrixWorldAutoUpdate = false; });
+    // each world drawn this frame is noted here, and stamps its id on the pixels it covers (see post.js)
+    this.records = [];
+    this.recordIds = true;
+    this.idMat = createIdMaterial();
+    const idQuad = new THREE.Mesh(fsGeo, this.idMat);
+    idQuad.frustumCulled = false;
+    this.idScene = new THREE.Scene();
+    this.idScene.add(idQuad);
+    [this.fsScene, this.fsMaskScene, this.idScene].forEach((s) => { s.matrixWorldAutoUpdate = false; });
   }
 
   camFor(level, base) {
@@ -109,6 +113,7 @@ export class PortalRenderer {
     r.autoClear = false;
     r.clear(true, true, true);
     this.clipPlane.copy(NOCLIP);
+    this.records.length = 0;
     this.renderLevel(world, camera, 0, null);
   }
 
@@ -180,121 +185,16 @@ export class PortalRenderer {
     r.render(world.scene, camera);
     this.flip = false;
     r.shadowMap.needsUpdate = false;
-  }
-}
-
-/* ------------------------------------------------------------------ */
-
-class PortalScenePass extends Pass {
-  constructor(portalRenderer, getView) {
-    super();
-    this.pr = portalRenderer;
-    this.getView = getView;
-    this.needsSwap = false;
-  }
-  render(renderer, writeBuffer, readBuffer) {
-    const { world, camera } = this.getView();
-    renderer.setRenderTarget(this.renderToScreen ? null : readBuffer);
-    this.pr.render(world, camera);
-  }
-}
-
-const FinishShader = {
-  uniforms: {
-    tDiffuse: { value: null },
-    uTime: { value: 0 },
-    uVignette: { value: 0.32 },
-    uGrain: { value: 0.035 },
-    uFade: { value: 0 },
-    uFadeColor: { value: new THREE.Color(0, 0, 0) },
-    uAberration: { value: 0.0015 },
-    uGlitch: { value: 0 },
-    uFlash: { value: 0 },
-    uResolution: { value: new THREE.Vector2(1, 1) },
-    uTint: { value: new THREE.Color(1, 1, 1) },
-  },
-  vertexShader: /* glsl */`
-    varying vec2 vUv;
-    void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
-  `,
-  fragmentShader: /* glsl */`
-    uniform sampler2D tDiffuse;
-    uniform float uTime, uVignette, uGrain, uFade, uAberration, uGlitch, uFlash;
-    uniform vec3 uFadeColor, uTint;
-    uniform vec2 uResolution;
-    varying vec2 vUv;
-    float hash(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-    void main(){
-      vec2 uv = vUv;
-      // glitch: horizontal tearing bands
-      if (uGlitch > 0.0) {
-        float band = floor(uv.y * 38.0 + floor(uTime * 24.0) * 7.0);
-        float h = hash(vec2(band, floor(uTime * 24.0)));
-        if (h < uGlitch * 0.45) uv.x += (hash(vec2(band, 3.1)) - 0.5) * 0.12 * uGlitch;
-        float block = hash(floor(uv * vec2(14.0, 9.0)) + floor(uTime * 12.0));
-        if (block < uGlitch * 0.08) uv = fract(uv + vec2(0.07, -0.03) * block * 10.0);
-      }
-      vec2 c = uv - 0.5;
-      float r2 = dot(c, c);
-      float ab = uAberration * (0.6 + r2 * 3.0) + uGlitch * 0.012;
-      vec3 col;
-      col.r = texture2D(tDiffuse, uv + c * ab).r;
-      col.g = texture2D(tDiffuse, uv).g;
-      col.b = texture2D(tDiffuse, uv - c * ab).b;
-      col *= uTint;
-      // vignette
-      float vig = smoothstep(0.85, 0.15, r2 * (1.0 + uVignette * 1.6));
-      col *= mix(1.0, vig, uVignette * 1.8);
-      // grain (display space)
-      float g = hash(uv * uResolution + fract(uTime * 13.7) * 100.0) - 0.5;
-      col += g * uGrain;
-      if (uGlitch > 0.0) {
-        float scan = sin(uv.y * uResolution.y * 1.4 + uTime * 60.0) * 0.5 + 0.5;
-        col *= 1.0 - uGlitch * 0.25 * scan;
-      }
-      col = mix(col, vec3(1.0), uFlash);
-      col = mix(col, uFadeColor, uFade);
-      gl_FragColor = vec4(col, 1.0);
+    if (this.recordIds) {
+      // deeper worlds get higher ids, so the nearer world's stamp never replaces theirs
+      const deep = Math.min(level, 4); // ids run to 40; the far end of a hall of mirrors shares the last few
+      const id = deep * 8 + Math.min(8, this.records.filter((x) => Math.min(x.level, 4) === deep).length + 1);
+      this.records.push({ id, level, world, matrixWorld: camera.matrixWorld.clone(), plane: new THREE.Vector4(...(viaPortal ? [...viaPortal.link.plane.normal, viaPortal.link.plane.constant] : [0, 0, 0, 0])) });
+      this.clipPlane.copy(NOCLIP);
+      this.idMat.stencilRef = level;
+      this.idMat.uniforms.uId.value = id;
+      r.render(this.idScene, camera);
+      this.clipPlane.copy(savedPlane);
     }
-  `,
-};
-
-export class PostFX {
-  constructor(renderer, portalRenderer, getView) {
-    this.renderer = renderer;
-    const size = renderer.getDrawingBufferSize(new THREE.Vector2());
-    const rt = new THREE.WebGLRenderTarget(size.x, size.y, {
-      type: THREE.HalfFloatType,
-      depthBuffer: true,
-      stencilBuffer: true,
-      samples: 4,
-    });
-    this.composer = new EffectComposer(renderer, rt);
-    this.scenePass = new PortalScenePass(portalRenderer, getView);
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(size.x, size.y), 0.55, 0.6, 0.82);
-    this.output = new OutputPass();
-    this.finish = new ShaderPass(FinishShader);
-    this.composer.addPass(this.scenePass);
-    this.composer.addPass(this.bloom);
-    this.composer.addPass(this.output);
-    this.composer.addPass(this.finish);
-    this.uniforms = this.finish.uniforms;
-    this.bloomTarget = { strength: 0.38, radius: 0.55, threshold: 1.0 };
-  }
-
-  setSize(w, h, pr) {
-    this.composer.setPixelRatio(pr);
-    this.composer.setSize(w, h);
-    this.uniforms.uResolution.value.set(w * pr, h * pr);
-  }
-
-  render(dt, t) {
-    this.uniforms.uTime.value = t;
-    const b = this.bloom, bt = this.bloomTarget;
-    const k = 1 - Math.exp(-dt * 3);
-    b.strength += (bt.strength - b.strength) * k;
-    b.radius += (bt.radius - b.radius) * k;
-    b.threshold += (bt.threshold - b.threshold) * k;
-    this.composer.render(dt);
   }
 }

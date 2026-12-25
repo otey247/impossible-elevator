@@ -1,15 +1,16 @@
 // End-to-end: start, ride floors, walk out and back through the portal, reveal 13, run the finale.
+// It checks what happens, not how it looks, so it draws small and at low quality. env: BASE, ONLY, NOAUDIO, Q
 import { mkdirSync } from 'node:fs';
 import { launch } from './browser.mjs';
 
 mkdirSync('shots', { recursive: true });
 const base = process.env.BASE || 'http://127.0.0.1:4173/';
 const browser = await launch();
-const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
+const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(`[${m.type()}] ${m.text()}`); });
 page.on('pageerror', (e) => errors.push(`[pageerror] ${e.message}\n${e.stack}`));
-await page.goto(base + '?frozen&pdb' + (process.env.ONLY ? '&only=' + process.env.ONLY : ''), { timeout: 120000 });
+await page.goto(base + '?frozen&pdb&q=' + (process.env.Q || 'low') + (process.env.ONLY ? '&only=' + process.env.ONLY : ''), { timeout: 120000 });
 await page.waitForFunction(() => window.__app && window.__app.app, null, { timeout: 600000 });
 await page.waitForSelector('#start.ready', { timeout: 60000 });
 await page.click('#start-btn');

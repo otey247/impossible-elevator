@@ -34,9 +34,8 @@ const UVS = {
 };
 
 export function buildInterior(world, mats, { blob }) {
-  const B = new Batch();           // real, mirrored
-  const BM = new Batch();          // mirror-only proxies (opaque)
-  const BT = new Batch();          // real, transparent / unlit decals (not shadow casters)
+  const B = new Batch();
+  const BT = new Batch();          // transparent / unlit decals (not shadow casters)
   _blobBatch = BT;
   const scene = world.scene;
   const room = new THREE.Group(); room.name = 'lobby-room';
@@ -60,7 +59,7 @@ export function buildInterior(world, mats, { blob }) {
     const floor = new THREE.Mesh(g, mats.floor);
     floor.position.set((x0 + x1) / 2, 0, (z0 + z1) / 2);
     floor.receiveShadow = true;
-    floor.castShadow = true;     // keeps the window light off the mirrored world below
+    floor.castShadow = true;
     floor.renderOrder = -1;
     floor.name = 'lobby-floor';
     room.add(floor);
@@ -387,7 +386,7 @@ export function buildInterior(world, mats, { blob }) {
     const etch = doorEtchCanvas();
     const leftT = tex(etch, { clamp: true }); leftT.repeat.set(0.5, 1); leftT.offset.set(0, 0);
     const rightT = tex(etch, { clamp: true }); rightT.repeat.set(0.5, 1); rightT.offset.set(0.5, 0);
-    const etchMat = (t) => new THREE.MeshStandardMaterial({ map: t, metalness: 1, roughness: 0.3, color: 0xffffff, envMapIntensity: 1.2 });
+    const etchMat = (t) => new THREE.MeshStandardMaterial({ map: t, metalness: 1, roughness: 0.3, color: 0xffffff });
     animated.etchLeft = etchMat(leftT); animated.etchRight = etchMat(rightT);
     const dialT = dialCanvas();
     const dialMat = new THREE.MeshStandardMaterial({ map: dialT, emissiveMap: dialT, emissive: new THREE.Color(1, 0.88, 0.7), emissiveIntensity: 0.9, alphaTest: 0.5, roughness: 0.4 });
@@ -426,13 +425,9 @@ export function buildInterior(world, mats, { blob }) {
       needle.rotation.z = real ? dialAngle('L') : stuck;
       animated.needles.push({ needle, real, angle: needle.rotation.z });
 
-      if (real) {
-        // proxy of the real gate for the mirrored world
-        gateShell(BM, (key, geo, m) => BM.add(key, geo, m, UVS[key] || {}), gx, { doors: false });
-        continue;
-      }
+      if (real) continue;
       // inert gate: same build as the live landing, closed doors
-      gateShell(B, add, gx, { doors: true });
+      gateShell(add, gx);
       for (const side of [-1, 1]) {
         // seen from the lobby: anchor -x is the viewer's right
         const lg = new THREE.PlaneGeometry(0.462, 2.095); lg.rotateY(Math.PI); lg.translate(gx + side * 0.225, 2.1 / 2, -0.34 * 0.55 - 0.014);
@@ -552,9 +547,8 @@ export function buildInterior(world, mats, { blob }) {
   const washMat = new THREE.MeshBasicMaterial({ map: washCanvas(), color: new THREE.Color(0.55, 0.36, 0.2), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
   const decals = BT.build({ wash: washMat, blob, ...realMats }, room, { cast: false, receive: false });
   if (decals.blob) decals.blob.renderOrder = 2;
-  const proxies = BM.build(realMats, null, { cast: false, receive: false });
 
-  return { built, decals, proxies, glassPanes, animated, room };
+  return { built, decals, glassPanes, animated, room };
 }
 
 /* ------------------------------------------------------------------ */
@@ -594,8 +588,8 @@ function drapeGeometry(w, h, side) {
   return g;
 }
 
-/** Gate shell geometry matching createLanding's freestanding gate (for inert gates / mirror proxies). */
-function gateShell(b, add, gx, { doors }) {
+/** Gate shell geometry matching createLanding's freestanding gate (for the inert gates). */
+function gateShell(add, gx) {
   const doorW = 0.9, doorH = 2.1, GW = 2.2, GH = 2.9, GD = 0.34, colW = (GW - doorW) / 2;
   for (const s of [-1, 1]) {
     add('stoneBlack', new RoundedBoxGeometry(colW, GH, GD, 2, 0.012), M(gx + s * (doorW / 2 + colW / 2), GH / 2, -GD / 2));
@@ -606,8 +600,7 @@ function gateShell(b, add, gx, { doors }) {
   add('gold', new THREE.BoxGeometry(doorW + 0.135, 0.035, 0.02), M(gx, doorH + 0.035 / 2 + 0.018, -GD - 0.008));
   add('gold', new THREE.BoxGeometry(doorW + 0.06, 0.03, GD + 0.12), M(gx, 0, -GD / 2 - 0.04));
   add('stoneBlack', new THREE.BoxGeometry(GW + 0.06, 0.06, GD + 0.06), M(gx, 0.03, -GD / 2));
-  if (doors) add('gold', new THREE.BoxGeometry(doorW + 0.02, doorH, 0.02), M(gx, doorH / 2, -GD * 0.55));
-  else add('opal', new THREE.BoxGeometry(doorW, doorH, 0.02), M(gx, doorH / 2, 0.05));
+  add('gold', new THREE.BoxGeometry(doorW + 0.02, doorH, 0.02), M(gx, doorH / 2, -GD * 0.55));
 }
 
 /* ------------------------------------------------------------------ */
@@ -993,7 +986,7 @@ function buildChandelier(B, add, cyl, mats, room, animated) {
   }
   prism(cx, 3.7, cz, 2.2);
 
-  const crystal = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.85, 0.86, 0.9), roughness: 0.05, metalness: 0.15, envMapIntensity: 2.2, emissive: new THREE.Color(1, 0.86, 0.66), emissiveIntensity: 0.14, flatShading: true });
+  const crystal = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.85, 0.86, 0.9), roughness: 0.05, metalness: 0.15, emissive: new THREE.Color(1, 0.86, 0.66), emissiveIntensity: 0.14, flatShading: true });
   const uTime = { value: 0 };
   crystal.onBeforeCompile = (sh) => {
     sh.uniforms.uTime = uTime;
