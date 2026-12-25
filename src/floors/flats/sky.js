@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { clipShader } from '../common.js';
 import { loadTexture, loadBytes } from '../../core/assets.js';
 import cloudsUrl from '../../assets/flats/clouds.webp?url';
+import tintUrl from '../../assets/flats/tint.webp?url';
 import coverUrl from '../../assets/flats/cover.webp?url';
 import lightUrl from '../../assets/flats/light.webp?url';
 import cirrusUrl from '../../assets/flats/cirrus.webp?url';
@@ -47,8 +48,8 @@ async function fitted(url, width, aniso = 8) {
 
 export async function loadSky({ renderer, quality }) {
   const wide = Math.min(renderer.capabilities.maxTextureSize, quality === 'high' ? 6144 : 3072);
-  const [clouds, cover, light, cirrus, alto, milky, salt, bytes] = await Promise.all([
-    fitted(cloudsUrl, wide), gray(coverUrl, { width: wide }), fitted(lightUrl, wide),
+  const [clouds, tint, cover, light, cirrus, alto, milky, salt, bytes] = await Promise.all([
+    gray(cloudsUrl, { width: wide }), fitted(tintUrl, wide), gray(coverUrl, { width: wide }), fitted(lightUrl, wide),
     gray(cirrusUrl, { repeat: true }), gray(altoUrl, { repeat: true }), gray(milkyUrl), gray(saltUrl, { repeat: true, aniso: 16, width: quality === 'high' ? 0 : 1024 }),
     loadBytes(gradientUrl),
   ]);
@@ -58,22 +59,33 @@ export async function loadSky({ renderer, quality }) {
   const gradient = new THREE.DataTexture(rgba, 96, 64, THREE.RGBAFormat, THREE.HalfFloatType);
   gradient.minFilter = gradient.magFilter = THREE.LinearFilter;
   gradient.needsUpdate = true;
-  return { clouds, cover, light, cirrus, alto, milky, salt, gradient };
+  return { clouds, tint, cover, light, cirrus, alto, milky, salt, gradient };
 }
 
 export const SKY_U = {
-  uGrad: { value: null }, uClouds: { value: null }, uCover: { value: null }, uLight: { value: null }, uCirrus: { value: null }, uAlto: { value: null }, uMilky: { value: null },
+  uGrad: { value: null }, uClouds: { value: null }, uTint: { value: null }, uCover: { value: null }, uLight: { value: null }, uCirrus: { value: null }, uAlto: { value: null }, uMilky: { value: null },
   uTime: { value: 0 }, uDrift: { value: 0 }, uFlash: { value: 0 },
+  // the other place (see trade.js)
+  uRing: { value: new THREE.Vector4(0, 0, -100, 1) }, uBelow: { value: 0 }, uHem: { value: -1 }, uGlow: { value: 0 },
 };
 export function bindSky(a) {
-  Object.assign(SKY_U.uGrad, { value: a.gradient }); SKY_U.uClouds.value = a.clouds; SKY_U.uCover.value = a.cover; SKY_U.uLight.value = a.light;
+  Object.assign(SKY_U.uGrad, { value: a.gradient }); SKY_U.uClouds.value = a.clouds; SKY_U.uTint.value = a.tint; SKY_U.uCover.value = a.cover; SKY_U.uLight.value = a.light;
   SKY_U.uCirrus.value = a.cirrus; SKY_U.uAlto.value = a.alto; SKY_U.uMilky.value = a.milky;
 }
 
 const f = (x) => x.toFixed(6);
-/** Clear sky by direction: enough for haze on distant things. */
+/** Clear sky by direction, by day and by night: enough for haze on distant things. */
 export const GRADIENT_GLSL = /* glsl */`
 uniform sampler2D uGrad;
+uniform vec4 uRing;  // the ring that swaps the world above with the one in the water: its middle (x, z), how far it has run, how wide it is
+uniform float uBelow, uGlow; // night in the water outside the ring, 0..1; how many of the city's lights are on
+float flInside(vec2 p) { return smoothstep(-uRing.w, uRing.w, uRing.z - length(p - uRing.xy)); }
+/** Where the water shows the point P to an eye below it (which is how the mirror is drawn). */
+vec2 flCrossing(vec3 P) { return mix(cameraPosition.xz, P.xz, clamp(cameraPosition.y / (cameraPosition.y - max(P.y, 0.0)), 0.0, 1.0)); }
+/** How much night there is at P: above the water inside the ring, in the water outside it. */
+float flNight(vec3 P) { return cameraPosition.y < 0.0 ? uBelow * (1.0 - flInside(flCrossing(P))) : flInside(P.xz); }
+vec3 flNightSky(vec3 d) { float y = abs(d.y); return mix(vec3(0.030, 0.038, 0.086), vec3(0.0030, 0.0052, 0.018), pow(y, 0.45)) + vec3(0.225, 0.118, 0.088) * uGlow * exp(-y * 7.0); }
+float flDay(float night) { return (1.0 - night) * exp(-4.5 * night); }
 const vec2 FL_SUNXZ = vec2(${f(Math.sin(SUN_AZ * D2R))}, ${f(-Math.cos(SUN_AZ * D2R))});
 vec3 flGradient(vec3 d) {
   vec2 h = normalize(d.xz + vec2(1e-6));
@@ -83,7 +95,7 @@ vec3 flGradient(vec3 d) {
 
 export const SKY_GLSL = /* glsl */`
 ${GRADIENT_GLSL}
-uniform sampler2D uClouds, uCover, uLight, uCirrus, uAlto, uMilky;
+uniform sampler2D uTint, uClouds, uCover, uLight, uCirrus, uAlto, uMilky;
 uniform float uTime, uDrift, uFlash;
 const vec3 FL_SUN = vec3(${f(SUN.x)}, ${f(SUN.y)}, ${f(SUN.z)});
 float flHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
@@ -98,36 +110,41 @@ float flHills(float az) {
 }
 
 /**
- * Light from direction d. blur 0..1 smears it upward, as rough water does; stars 0/1; disc scales the sun itself.
+ * Light from direction d. blur 0..1 smears it upward, as rough water does; stars 0/1; disc scales the sun itself; night 0..1.
  */
-vec3 flSky(vec3 d, float blur, float stars, float disc) {
+vec3 flSky(vec3 d, float blur, float stars, float disc, float night) {
+  float day = flDay(night), moon = 0.055 * smoothstep(0.2, 1.0, night);
   d.y = abs(d.y);
   float az = degrees(atan(d.x, -d.z)), el = degrees(asin(clamp(d.y, 0.0, 1.0)));
   // every derivative is taken here, outside the branches
   vec2 uv = vec2((az + uDrift) / 360.0 + 0.5, (${f(EL1)} - el) / ${f(EL1 - EL0)}), gx = dFdx(uv), gy = dFdy(uv);
   gx.x -= floor(gx.x + 0.5); gy.x -= floor(gy.x + 0.5); // no seam where the azimuth wraps
   float spread = dot(fwidth(d), vec3(0.6)), fine = max(fwidth(el), 0.004);
-  vec3 col = flGradient(d);
+  vec3 col = flGradient(d) * day + flNightSky(d) * night;
   vec2 hz = normalize(d.xz + vec2(1e-6));
   float cs = dot(hz, FL_SUNXZ), side = cs * 0.5 + 0.5;
   float th = degrees(sqrt(max(2.0 - 2.0 * dot(d, FL_SUN), 0.0)));
-  float dark = 1.0 - smoothstep(0.035, 0.16, max(col.r, max(col.g, col.b)));
+  float dark = max(1.0 - smoothstep(0.035, 0.16, max(col.r, max(col.g, col.b))), smoothstep(0.35, 0.95, night) * smoothstep(0.0, 0.16, d.y + 0.03));
 
   // stars and the Milky Way, wherever the sky has grown dark enough
   if (stars * dark > 0.0) {
     vec3 band = vec3(${f(-0.5735)}, ${f(0.3420)}, ${f(-0.7443)});       // pole of the galaxy's plane
     vec3 along = normalize(vec3(-0.12, 0.35, 0.25) - band * dot(vec3(-0.12, 0.35, 0.25), band)), across = cross(band, along);
-    float lat = degrees(asin(clamp(dot(d, band), -1.0, 1.0))), lon = degrees(atan(dot(d, across), dot(d, along)));
-    float m = texture2D(uMilky, vec2(lon / 200.0 + 0.46, lat / 48.0 + 0.5)).r * smoothstep(24.0, 15.0, abs(lat)) * smoothstep(100.0, 70.0, abs(lon));
-    float back = smoothstep(0.35, -0.55, cs);
-    col += mix(vec3(0.20, 0.24, 0.42), vec3(0.62, 0.46, 0.36), m * m) * pow(m, 2.6) * 0.62 * dark * back;
+    // the night in the other place is another night: its Milky Way stands over the sunset
+    float other = step(0.32, night), shown = other > 0.5 ? smoothstep(0.35, 0.95, night) : 1.0 - smoothstep(0.0, 0.3, night); vec3 e = other > 0.5 ? vec3(-0.36 * d.z - 0.933 * d.x, d.y, 0.36 * d.x - 0.933 * d.z) : d;
+    float lat = degrees(asin(clamp(dot(e, band), -1.0, 1.0))), lon = degrees(atan(dot(e, across), dot(e, along)));
+    float m = texture2D(uMilky, vec2(lon / 200.0 + 0.46, lat / 48.0 + 0.5)).r * (1.0 - smoothstep(15.0, 24.0, abs(lat))) * (1.0 - smoothstep(70.0, 100.0, abs(lon)));
+    if (other > 0.5) m *= 0.66 + 0.8 * texture2D(uAlto, vec2(lon, lat) * 0.043).r; // dust and knots
+    dark *= shown;
+    float back = max(1.0 - smoothstep(-0.55, 0.35, cs), other);
+    col += mix(vec3(0.20, 0.24, 0.42), vec3(0.62, 0.46, 0.36), m * m) * pow(m, 2.6) * (0.62 + 0.15 * other) * dark * back;
     for (int k = 0; k < 2; k++) {
-      vec3 p = d * (k == 0 ? 150.0 : 340.0), c = floor(p); float h = flHash(c + float(k) * 31.0), cut = k == 0 ? 0.984 : 0.976 - m * 0.05;
+      vec3 p = e * (k == 0 ? 150.0 : 340.0), c = floor(p); float h = flHash(c + float(k) * 31.0), cut = k == 0 ? 0.984 - 0.006 * other : 0.976 - m * (0.05 + 0.12 * other) - 0.012 * other;
       if (h > cut) {
         vec3 at = vec3(flHash(c + 3.1), flHash(c + 7.7), flHash(c + 1.9)) * 0.5 + 0.25;
         float mag = (h - cut) / (1.0 - cut), px = spread * (k == 0 ? 150.0 : 340.0), r = max(0.055, px), q = length(fract(p) - at) / r;
         float tw = 0.8 + 0.2 * sin(uTime * (1.5 + h * 40.0) + h * 900.0);
-        col += mix(vec3(0.75, 0.86, 1.25), vec3(1.25, 0.95, 0.72), flHash(c + 5.5)) * smoothstep(1.0, 0.0, q) * (0.18 + 3.6 * mag * mag * mag) * pow(0.055 / r, 1.4) * dark * tw * (k == 0 ? 2.4 : 1.0);
+        col += mix(vec3(0.75, 0.86, 1.25), vec3(1.25, 0.95, 0.72), flHash(c + 5.5)) * (1.0 - smoothstep(0.0, 1.0, q)) * (0.18 + 3.6 * mag * mag * mag) * pow(0.055 / r, 1.4) * dark * tw * (k == 0 ? 2.4 : 1.0) * (1.0 + 1.6 * other);
       }
     }
   }
@@ -135,8 +152,8 @@ vec3 flSky(vec3 d, float blur, float stars, float disc) {
   // the sun's glow in the haze, cut into shafts where storms stand in its way
   vec4 extra = texture2D(uLight, vec2(az / 360.0 + 0.5, (${f(EL1)} - el) / ${f(EL1 - EL0)}));
   float lit = el < ${f(EL1)} ? extra.r : 1.0;
-  col += (vec3(2.6, 1.02, 0.24) * exp(-th / 1.9) + vec3(0.42, 0.135, 0.03) * exp(-th / 8.5)) * mix(0.35, 1.0, lit);
-  col *= 1.0 - 0.62 * (1.0 - lit) * exp(-th * 0.022) * smoothstep(0.0, 0.8, side) * exp(-el * 0.045);
+  col += (vec3(2.6, 1.02, 0.24) * exp(-th / 1.9) + vec3(0.42, 0.135, 0.03) * exp(-th / 8.5)) * mix(0.35, 1.0, lit) * day;
+  col *= 1.0 - 0.62 * day * (1.0 - lit) * exp(-th * 0.022) * smoothstep(0.0, 0.8, side) * exp(-el * 0.045);
 
   vec3 clear = col; // what stands behind a storm, seen through the haze in front of it
 
@@ -145,6 +162,7 @@ vec3 flSky(vec3 d, float blur, float stars, float disc) {
     vec2 q = d.xz / (d.y + 0.055);
     float fade = smoothstep(3.0, 15.0, el);
     vec3 hot = mix(vec3(0.34, 0.150, 0.18), vec3(1.25, 0.47, 0.20), smoothstep(0.30, 1.0, side)), cool = mix(vec3(0.044, 0.050, 0.105), vec3(0.20, 0.125, 0.155), side);
+    hot = hot * day + dot(hot, vec3(0.4)) * vec3(0.42, 0.55, 1.0) * moon; cool = cool * day + vec3(0.42, 0.55, 1.0) * 0.12 * moon;
     // cirrus gathers in a few long banners and leaves clear sky between them
     float calm = smoothstep(0.10, 0.27, textureLod(uCirrus, q * 0.026 + vec2(0.34, 0.10), 6.4).r);
     vec2 u = mat2(0.86, 0.51, -0.51, 0.86) * q * 0.105 + vec2(0.13, 0.36) + uTime * vec2(5e-5, 2e-5);
@@ -165,7 +183,7 @@ vec3 flSky(vec3 d, float blur, float stars, float disc) {
   if (disc > 0.0 && th < 2.0) {
     vec2 s = vec2(az - ${f(SUN_AZ)}, (el - ${f(Math.asin(SUN.y) / D2R)}) * 1.12);
     float r = length(s) / 0.78;
-    col += mix(vec3(5.5, 1.35, 0.14), vec3(11.0, 4.6, 0.95), clamp(s.y * 0.8 + 0.5, 0.0, 1.0)) * smoothstep(1.03, 0.97, r) * (0.65 + 0.35 * sqrt(max(1.0 - r * r, 0.0))) * disc;
+    col += mix(vec3(5.5, 1.35, 0.14), vec3(11.0, 4.6, 0.95), clamp(s.y * 0.8 + 0.5, 0.0, 1.0)) * (1.0 - smoothstep(0.97, 1.03, r)) * (0.65 + 0.35 * sqrt(max(1.0 - r * r, 0.0))) * disc * day;
   }
 
   // the storms
@@ -173,7 +191,8 @@ vec3 flSky(vec3 d, float blur, float stars, float disc) {
     gy.y += blur * 0.035;
     float hide = textureGrad(uCover, uv, gx, gy).r;
     if (hide > 0.004) { // extra.b: how much of the storm the haze lets through
-      vec3 c = (exp2(textureGrad(uClouds, uv, gx, gy).rgb * 7.0) - 1.0) / 24.0;
+      vec3 c = (exp2(clamp(textureGrad(uClouds, uv, gx, gy).r + (textureGrad(uTint, uv, gx, gy).rgb - 0.5) * 0.7, 0.0, 1.0) * 7.0) - 1.0) / 24.0;
+      c = c * day + dot(c, vec3(0.4)) * (vec3(0.42, 0.55, 1.0) * moon * 0.8 + vec3(0.13, 0.070, 0.048) * uGlow * exp(-el * 0.13)) * night;
       c += vec3(0.62, 0.66, 1.15) * uFlash * extra.g * extra.g;
       float haze = mix(extra.b, sqrt(extra.b), exp(-th / 26.0)); // near the sun, dark against the glow
       col = mix(col, clear, hide) * (1.0 - hide * haze) + c;
@@ -183,8 +202,8 @@ vec3 flSky(vec3 d, float blur, float stars, float disc) {
   // hills on the horizon, deep in the haze
   if (el < 1.2 && abs(az) > 14.0) {
     float h = flHills(az), w = fine;
-    vec3 low = flGradient(vec3(d.x, 0.012, d.z));
-    col = mix(col, low * vec3(0.44, 0.45, 0.62) + vec3(0.010, 0.010, 0.022), smoothstep(h + w, h - w, el) * step(0.01, h) * (0.9 - 0.25 * side));
+    vec3 low = flGradient(vec3(d.x, 0.012, d.z)) * day + flNightSky(vec3(d.x, 0.012, d.z)) * night;
+    col = mix(col, low * vec3(0.44, 0.45, 0.62) + vec3(0.010, 0.010, 0.022), (1.0 - smoothstep(h - w, h + w, el)) * step(0.01, h) * (0.9 - 0.25 * side));
   }
   return col;
 }
@@ -204,9 +223,12 @@ export function flatsSky() {
     uniforms: SKY_U,
     vertexShader: DOME_VERT,
     fragmentShader: /* glsl */`
-      varying vec3 vDir;
+      varying vec3 vDir; uniform float uHem;
       ${SKY_GLSL}
-      void main() { gl_FragColor = vec4(flSky(normalize(vDir), 0.0, 1.0, 1.0), 1.0); }`,
+      void main() { // when the ring reaches the horizon, night is drawn up from there like a curtain, its hem still glowing
+        vec3 d = normalize(vDir); float hem = uHem + 0.035 * (flWave(atan(d.x, -d.z) * 5.0 + 40.0 + uTime * 0.2) - 0.5) - d.y, night = smoothstep(-0.05, 0.05, hem);
+        gl_FragColor = vec4(flSky(d, 0.0, 1.0, 1.0, night) + vec3(0.30, 0.22, 0.42) * exp(-hem * hem * 900.0) * (1.0 - smoothstep(0.7, 1.0, uHem)), 1.0);
+      }`,
     side: THREE.BackSide, depthWrite: false, fog: false,
   });
   // just past the horizon is enough: the water covers the rest
@@ -226,7 +248,7 @@ export function skyEnvironment(pmrem) {
     fragmentShader: /* glsl */`
       varying vec3 vDir;
       ${SKY_GLSL}
-      void main() { vec3 d = normalize(vDir); gl_FragColor = vec4(flSky(d, 0.0, 0.0, 0.0) * (d.y < 0.0 ? 0.72 : 1.0), 1.0); }`,
+      void main() { vec3 d = normalize(vDir); gl_FragColor = vec4(flSky(d, 0.0, 0.0, 0.0, 0.0) * (d.y < 0.0 ? 0.72 : 1.0), 1.0); }`,
     side: THREE.BackSide, depthWrite: false,
   });
   scene.add(new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), mat));

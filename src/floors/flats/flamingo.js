@@ -9,9 +9,10 @@ const PINK = [0.95, 0.60, 0.58], PALE = [0.97, 0.74, 0.72], COVERT = [0.93, 0.44
 const LEG = [0.80, 0.42, 0.44], BILL = [0.96, 0.86, 0.8];
 
 /** finalize a part: non-indexed, colour function per vertex, scalar attributes */
-function prep(g, colorFn, neck = 0, span = 0) {
+function prep(g, colorFn, neck = 0, span = 0, poses = null) {
+  if (poses) [['aMid', 'position', 0], ['aDown', 'position', 1], ['aDownN', 'normal', 1]].forEach(([k, from, i]) => g.setAttribute(k, poses[i].attributes[from]));
   g = ni(g);
-  for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
+  for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'aMid', 'aDown', 'aDownN'].includes(k)) g.deleteAttribute(k);
   const p = g.attributes.position, n = p.count;
   const c = new Float32Array(n * 3), a = new Float32Array(n), s = new Float32Array(n);
   const v = new THREE.Vector3();
@@ -51,13 +52,21 @@ function loft(pts, seg = 16, radial = 10) {
 
 /* ---------------- standing flamingo (facing -z), ~1.5 m tall ---------------- */
 export function standingFlamingoGeometry(oneLeg = false) {
-  const parts = [], base = V(0, 0.93, -0.22), top = 1.47; // the neck bends about its base
+  const parts = [], base = V(0, 0.93, -0.22), top = 1.47; // the neck turns about its base
   const feather = (v) => 0.88 + 0.12 * Math.sin(v.z * 95 + Math.cos(v.y * 70) * 1.6);
   const shade = (c, k) => c.map((x) => x * k);
   parts.push(prep(loft([[0.895, -0.275, 0.03, 0.035], [0.895, -0.22, 0.085, 0.09], [0.89, -0.10, 0.128, 0.137], [0.885, 0.05, 0.135, 0.145], [0.90, 0.19, 0.105, 0.112], [0.925, 0.31, 0.058, 0.05], [0.935, 0.40, 0.022, 0.012]], 18, 14), (v) => shade(v.y < 0.82 ? PALE : PINK, feather(v))));
   const up = (v) => Math.min(1, Math.max(0, (v.y - base.y) / (top - base.y) + Math.max(0, -v.z - 0.34) * 0.5));
-  parts.push(prep(loft([[0.90, -0.17, 0.075, 0.085], [0.935, -0.275, 0.048, 0.055], [1.005, -0.355, 0.034, 0.036], [1.11, -0.375, 0.028, 0.029], [1.23, -0.32, 0.024, 0.025], [1.335, -0.262, 0.022, 0.022], [1.425, -0.262, 0.021, 0.021], [1.472, -0.305, 0.024, 0.026], [1.476, -0.345, 0.029, 0.033], [1.467, -0.383, 0.021, 0.024]], 34, 9), (v) => (v.y < 1.0 ? PINK : PALE), up));
-  parts.push(prep(loft([[1.466, -0.374, 0.020, 0.023], [1.452, -0.415, 0.017, 0.021], [1.425, -0.446, 0.013, 0.017], [1.385, -0.455, 0.004, 0.005]], 9, 7), (v) => (v.y < 1.437 ? BLACK : BILL), 1));
+  // neck and bill in three attitudes: head up, reaching forward, and feeding with the bill upside down in the water
+  const NECK = [[[0.90, -0.17], [0.935, -0.275], [1.005, -0.355], [1.11, -0.375], [1.23, -0.32], [1.335, -0.262], [1.425, -0.262], [1.472, -0.305], [1.476, -0.345], [1.467, -0.383]],
+    [[0.90, -0.17], [0.94, -0.285], [0.98, -0.385], [1.0, -0.49], [0.985, -0.595], [0.94, -0.69], [0.875, -0.765], [0.835, -0.80], [0.80, -0.82], [0.765, -0.83]],
+    [[0.90, -0.17], [0.90, -0.30], [0.83, -0.42], [0.70, -0.50], [0.54, -0.535], [0.38, -0.53], [0.235, -0.50], [0.15, -0.465], [0.112, -0.432], [0.085, -0.395]]];
+  const BEAK = [[[1.466, -0.374], [1.452, -0.415], [1.425, -0.446], [1.385, -0.455]], [[0.772, -0.828], [0.73, -0.835], [0.69, -0.82], [0.655, -0.79]], [[0.088, -0.402], [0.055, -0.372], [0.03, -0.335], [0.025, -0.295]]];
+  const NW = [[0.075, 0.085], [0.048, 0.055], [0.034, 0.036], [0.028, 0.029], [0.024, 0.025], [0.022, 0.022], [0.021, 0.021], [0.024, 0.026], [0.029, 0.033], [0.021, 0.024]], BW = [[0.020, 0.023], [0.017, 0.021], [0.013, 0.017], [0.004, 0.005]];
+  const three = (lines, size, seg, radial) => lines.map((l) => loft(l.map((p, i) => [...p, ...size[i]]), seg, radial)), neck = three(NECK, NW, 34, 9), beak = three(BEAK, BW, 9, 7);
+  parts.push(prep(neck[0], (v) => (v.y < 1.0 ? PINK : PALE), up, 0, neck.slice(1)));
+  for (const s of [-1, 1]) for (const [r, x, col] of [[0.0058, 0.0255, [0.95, 0.85, 0.42]], [0.0036, 0.0292, BLACK]]) { const eye = NECK.map((l) => new THREE.SphereGeometry(r, 8, 6).translate(s * x, l[8][0] + 0.004, l[8][1])); parts.push(prep(eye[0], col, 1, 0, eye.slice(1))); }
+  parts.push(prep(beak[0], (v) => (v.y < 1.437 ? BLACK : BILL), 1, 0, beak.slice(1)));
   for (const s of [-1, 1]) { // folded wings, their dark flight feathers crossing under the tail
     const wing = loft([[0.925, -0.215, 0.010, 0.02], [0.925, -0.12, 0.055, 0.085], [0.915, 0.05, 0.064, 0.105], [0.905, 0.20, 0.046, 0.075], [0.90, 0.33, 0.020, 0.030], [0.895, 0.43, 0.004, 0.006]], 18, 12);
     wing.rotateY(-s * 0.12); wing.translate(s * 0.088, 0.012, 0);
@@ -67,6 +76,7 @@ export function standingFlamingoGeometry(oneLeg = false) {
     const hip = V(x, 0.82, 0.03), ankle = tucked ? V(x * 0.5, 0.60, 0.13) : V(x, 0.45, 0.075), foot = tucked ? V(x * 0.3, 0.76, -0.09) : V(x, -0.03, 0.03);
     parts.push(prep(rod(hip, ankle, 0.017, 0.0085, 6), LEG), prep(rod(ankle, foot, 0.0085, 0.0075, 6), LEG), prep(new THREE.SphereGeometry(0.0145, 7, 5).translate(ankle.x, ankle.y, ankle.z), LEG));
   }
+  for (const p of parts) if (!p.attributes.aMid) { p.setAttribute('aMid', p.attributes.position); p.setAttribute('aDown', p.attributes.position); p.setAttribute('aDownN', p.attributes.normal); }
   return mergeGeometries(parts);
 }
 
@@ -117,33 +127,36 @@ export function flyingFlamingoGeometry() {
   return mergeGeometries(parts);
 }
 
-/** Materials: standing birds dip their heads to feed; flying birds flap (instanced, per-instance phase). */
-export function flamingoMaterials(timeU) {
-  const standing = prop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }), {
+/** A bird that is told what to do: `pose.value` = (how far the head is down, how far it is turned). */
+export const posedFlamingo = (pose) => standingFlamingo({ value: 0 }, pose);
+
+function standingFlamingo(timeU, pose) {
+  return prop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }), {
     through: 0.10,
-    uniforms: { uTime: timeU },
+    uniforms: pose ? { uTime: timeU, uPose: pose } : { uTime: timeU },
     vPars: /* glsl */`
-      attribute float aNeck; uniform float uTime;
-      vec3 flNeck(vec3 p, out float ang){
+      attribute float aNeck; uniform float uTime; ${pose ? 'uniform vec2 uPose;' : ''}
+      attribute vec3 aMid, aDown, aDownN;
+      void flNeck(inout vec3 p, inout vec3 n) {
         // phase from the instance position so every bird feeds on its own rhythm
         float ph = 0.0;
         #ifdef USE_INSTANCING
           ph = instanceMatrix[3].x * 1.7 + instanceMatrix[3].z * 0.9;
         #endif
-        float dip = clamp(sin(uTime * 0.21 + ph) * 2.2 - 0.9, 0.0, 1.0);
-        float look = sin(uTime * 0.5 + ph * 2.0) * 0.25 * (1.0 - dip);
-        float w = smoothstep(0.0, 1.0, aNeck);
-        ang = -dip * 1.85 * w;
-        vec3 q = p - vec3(0.0, 0.93, -0.22);
-        float c = cos(ang), s = sin(ang);
-        q = vec3(q.x, q.y * c - q.z * s, q.y * s + q.z * c);
-        float cy = cos(look * w), sy = sin(look * w);
-        q = vec3(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
-        return q + vec3(0.0, 0.93, -0.22);
+        float dip = smoothstep(0.0, 1.0, clamp(sin(uTime * 0.21 + ph) * 2.2 - 0.6, 0.0, 1.0)), look = sin(uTime * 0.5 + ph * 2.0) * 0.25;
+        ${pose ? 'dip = uPose.x; look = uPose.y;' : ''}
+        p = mix(mix(p, aMid, dip), mix(aMid, aDown, dip), dip); n = normalize(mix(n, aDownN, dip) + 1e-4);
+        float a = look * smoothstep(0.0, 1.0, aNeck) * (1.0 - 0.8 * dip), c = cos(a), s = sin(a);
+        p = vec3(p.x * c + (p.z + 0.22) * s, p.y, -p.x * s + (p.z + 0.22) * c - 0.22); n = vec3(n.x * c + n.z * s, n.y, -n.x * s + n.z * c);
       }`,
-    nBegin: '{ float a; vec3 pp = flNeck(position, a); float c = cos(a), s = sin(a); objectNormal = vec3(objectNormal.x, objectNormal.y * c - objectNormal.z * s, objectNormal.y * s + objectNormal.z * c); }',
-    vBegin: '{ float a; transformed = flNeck(transformed, a); }',
+    nBegin: '{ vec3 pp = position; flNeck(pp, objectNormal); }',
+    vBegin: '{ vec3 nn = normal; flNeck(transformed, nn); }',
   });
+}
+
+/** Materials: standing birds dip their heads to feed; flying birds flap (instanced, per-instance phase). */
+export function flamingoMaterials(timeU) {
+  const standing = standingFlamingo(timeU);
   const flying = prop(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide }), {
     through: 0.45,
     uniforms: { uTime: timeU },

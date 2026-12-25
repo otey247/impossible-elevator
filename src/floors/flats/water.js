@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { clipShader } from '../common.js';
 import { SKY_GLSL, SKY_U } from './sky.js';
 
-export const RIPPLES = 12;
 export const MIRROR_LAYER = 1; // things drawn into the reflection
 const FLIP_Y = new THREE.Matrix4().makeScale(1, -1, 1), FLIP_X = new THREE.Matrix4().makeScale(-1, 1, 1);
 
@@ -13,6 +12,7 @@ const FLIP_Y = new THREE.Matrix4().makeScale(1, -1, 1), FLIP_X = new THREE.Matri
 class Reflection {
   constructor(scale) {
     this.scale = scale;
+    this.before = this.after = () => {}; // the light in the water may not be the light above it
     this.target = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: 4, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
     this.camera = new THREE.PerspectiveCamera();
     this.camera.matrixAutoUpdate = this.camera.matrixWorldAutoUpdate = false;
@@ -38,7 +38,9 @@ class Reflection {
     renderer.setRenderTarget(target);
     renderer.setClearColor(0x000000, 0);
     renderer.clear(true, true, true);
+    this.before();
     renderer.render(scene, c);
+    this.after();
     renderer.setClearColor(this.clear, alpha);
     renderer.shadowMap.autoUpdate = auto;
     renderer.setRenderTarget(before);
@@ -50,8 +52,8 @@ class Reflection {
  * through, its ridges standing clear of the water; here and there a breath of wind roughens it.
  */
 export function flatsWater({ salt, ambient, side, quality, lamps }) {
-  const reflection = new Reflection(quality === 'high' ? 0.6 : 0.4);
-  const ripples = Array.from({ length: RIPPLES }, () => new THREE.Vector4(0, 0, -100, 0));
+  const reflection = new Reflection(quality === 'high' ? 0.6 : 0.4); // sharper while there is a city to see in it (trade.js)
+  const RIPPLES = quality === 'high' ? 20 : 14, ripples = Array.from({ length: RIPPLES }, () => new THREE.Vector4(0, 0, -100, 0));
   const uniforms = {
     ...SKY_U,
     uSalt: { value: salt }, uRip: { value: ripples }, uAmbient: { value: ambient }, uSide: { value: side },
@@ -93,11 +95,24 @@ export function flatsWater({ salt, ambient, side, quality, lamps }) {
 
         // ---- rings spreading from footsteps, drips and wading birds ----
         vec2 g = vec2(0.0);
-        if (dist < 70.0) for (int i = 0; i < ${RIPPLES}; i++) {
-          vec4 r = uRip[i]; float age = uTime - r.z; if (age < 0.0 || age > 9.0 || r.w <= 0.0) continue;
-          vec2 dv = p - r.xy; float rr = length(dv) + 1e-4, x = rr - 0.04 - age * 0.34, w = 0.09 + age * 0.13;
-          float k = 44.0 / (1.0 + age * 0.35);
-          g -= dv / rr * sin(x * k) * exp(-x * x / (w * w)) * r.w * exp(-age * 0.42) / (1.0 + rr * 0.8) * 0.27 * smoothstep(0.35, 0.06, px * k * 0.16);
+        if (dist < 60.0) for (int i = 0; i < ${RIPPLES}; i++) {
+          vec4 r = uRip[i]; float age = uTime - r.z; if (age < 0.0 || age > 8.0 || r.w <= 0.0) continue;
+          vec2 dv = p - r.xy; float rr = length(dv) + 1e-4, x = rr - 0.05 - age * 0.40, w = 0.045 + age * 0.055;
+          if (x > 3.0 * w || x < -9.0 * w) continue;
+          // the shortest waves run ahead, longer ones follow inside
+          float k = (74.0 - 34.0 * clamp(-x / (6.0 * w), 0.0, 1.0)) / (1.0 + age * 0.34), env = x > 0.0 ? exp(-x * x / (w * w)) : exp(x / (2.6 * w));
+          g -= dv / rr * sin(x * k) * env * smoothstep(0.0, 0.10, rr) * r.w * exp(-age * 0.48) / (1.0 + rr * 0.55) * 0.42 * (1.0 - smoothstep(0.06, 0.35, px * k * 0.16));
+        }
+
+        float rim = -dot(g, FL_SUNXZ); // each wave has a bright side and a dark one
+
+        // ---- the ring that swaps the worlds: a steep swell with a train of smaller ones behind it ----
+        float inside = flInside(p), night = uBelow * (1.0 - inside), swellAt = 0.0;
+        if (uRing.z > 0.0 && uRing.z < 5000.0) {
+          vec2 dv = p - uRing.xy; float rr = length(dv) + 1e-3, w = uRing.w * 1.3, x = (rr - uRing.z) / w;
+          swellAt = exp(-x * x);
+          float train = x < 0.0 ? exp(x * 0.45) * sin(x * 4.4) * 0.55 : 0.0;
+          g += dv / rr * (-x * swellAt * 1.5 + train * 1.2) * 0.62 / (1.0 + w * 0.05);
         }
 
         // ---- the crust: height, and how deep the water stands over it ----
@@ -106,21 +121,22 @@ export function flatsWater({ salt, ambient, side, quality, lamps }) {
         vec2 dh = vec2(texture2D(uSalt, q + vec2(e, 0.0)).r - h, texture2D(uSalt, q + vec2(0.0, e)).r - h) / e * TILE * 0.055; // ridges stand about 5 cm
         dh = vec2(dot(dh, vec2(0.921, 0.389)), dot(dh, vec2(-0.389, 0.921)));
         float swell = texture2D(uSalt, p * 0.0113 + 0.31, 3.0).r + texture2D(uSalt, p * 0.0041 + 0.62, 4.0).r;
-        float level = 0.52 + smoothstep(0.40, 0.60, swell) * 0.55; // shallows and pools
+        float level = 0.40 + smoothstep(0.36, 0.60, swell) * 0.67 - 0.21 * (1.0 - smoothstep(0.27, 0.40, swell)); // shallows and pools
         level = mix(level, 1.15, smoothstep(5.0, 17.0, dist));
         float dry = smoothstep(level - 0.015, level + 0.07, h) * near, shore = exp(-pow((h - level) / 0.075, 2.0)) * near;
 
         // ---- wind ----
         float gust = texture2D(uSalt, p * vec2(0.0031, 0.0052) + uTime * vec2(0.0007, 0.0016), 5.0).r;
         float rough = smoothstep(0.27, 0.36, gust) * smoothstep(3.0, 16.0, dist);
-        vec2 waves = wavelets(p, 0.02 / max(px, 1e-4)), slope = g * 0.32 + waves * 0.0075 * rough;
+        vec2 waves = wavelets(p, 0.02 / max(px, 1e-4)), slope = g * 0.36 + waves * 0.0075 * rough;
         slope -= dh * shore * 0.30;                             // the water climbs the foot of every ridge
         vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
 
         // ---- the mirror ----
         vec3 R = reflect(V, N); R.y = abs(R.y) + 0.0004; R = normalize(R);
         float c = clamp(-V.y, 0.0, 1.0), F = 0.52 + 0.48 * pow(1.0 - c, 3.0); // more mirror than physics allows at the feet
-        vec3 sky = flSky(R, rough, 0.75, 1.0 - 0.7 * rough) * vec3(0.90, 0.915, 0.95);
+        F = mix(F, 0.97, max(inside, night)); // the salt goes out of sight: there is only the other place
+        vec3 sky = flSky(R, rough, 0.75 + 0.25 * night, 1.0 - 0.7 * rough, night) * vec3(0.90, 0.915, 0.95);
         vec4 pc = uPropsMatrix * vec4(vWP + R * 2.4, 1.0);
         vec2 uv = pc.xy / pc.w;
         vec4 props = textureLod(uProps, clamp(uv, 0.001, 0.999), rough * 1.5);
@@ -136,13 +152,13 @@ export function flatsWater({ salt, ambient, side, quality, lamps }) {
         #ifdef FINE
         { // salt crystals that happen to face the right way
           float lod = floor(log2(max(px * 260.0, 1.0))); vec2 cell = floor(p * 230.0 / exp2(lod)); float r1 = flHash(vec3(cell, 1.0)), r2 = flHash(vec3(cell, 2.0));
-          glint = step(0.93, r1) * smoothstep(0.10, 0.0, abs(r2 - fract(dot(V.xz, vec2(3.1, 5.3)) + uTime * 0.02))) * near;
+          glint = step(0.93, r1) * (1.0 - smoothstep(0.0, 0.10, abs(r2 - fract(dot(V.xz, vec2(3.1, 5.3)) + uTime * 0.02)))) * near;
         }
         #endif
-        vec3 sunPath = vec3(1.9, 0.66, 0.15) * (path * (0.26 + 0.5 * rough) + glow * (0.55 + 0.3 * rough) + (path + glow) * 7.0 * glint * (0.3 + h)) * (1.0 - 0.9 * min(props.a, 1.0));
+        vec3 sunPath = vec3(1.9, 0.66, 0.15) * (path * (0.26 + 0.5 * rough) + glow * (0.55 + 0.3 * rough) + (path + glow) * 7.0 * glint * (0.3 + h)) * (1.0 - 0.9 * min(props.a, 1.0)) * flDay(night);
 
         // ---- salt under water, and dry on the ridges ----
-        float under = smoothstep(level, level - 0.12, h); // seen through moving water, the crust is softer
+        float under = (1.0 - smoothstep(level - 0.12, level, h)); // seen through moving water, the crust is softer
         vec3 n = normalize(vec3(-dh.x, mix(1.0, 7.0, under), -dh.y));
         float grain = 0.86 + 0.28 * h;
         vec3 salt = vec3(0.86, 0.835, 0.81) * grain;
@@ -150,14 +166,19 @@ export function flatsWater({ salt, ambient, side, quality, lamps }) {
         light += vec3(1.9, 0.62, 0.15) * clamp(dot(n, normalize(FL_SUN + vec3(0.0, 0.03, 0.0))), 0.0, 1.0);
         vec3 lc = uCandle - vWP; float l2 = dot(lc, lc);
         light += uCandleLight * max(dot(n, lc / sqrt(l2)), 0.0) / (l2 + 0.05);
+        light = mix(light, vec3(0.034, 0.042, 0.085) * (0.5 + 0.5 * n.y) + vec3(0.13, 0.055, 0.025) * (1.0 - n.y), inside); // by night only the ridges catch a little of the day below
         // lamplight from the open elevator falls out across the crust
         float gz = max(-p.y, 0.0), gx = p.x * 0.9 / (0.9 + gz);
-        light += vec3(1.1, 0.62, 0.28) * uDoor * smoothstep(0.62, 0.36, abs(gx)) * smoothstep(0.0, 0.25, gz) / (1.0 + gz * gz * 0.55);
-        vec3 crust = salt * light;
-        vec3 wet = crust * mix(vec3(0.46, 0.56, 0.68), vec3(0.85), smoothstep(level - 0.4, level, h));
+        light += vec3(1.1, 0.62, 0.28) * uDoor * (1.0 - smoothstep(0.36, 0.62, abs(gx))) * smoothstep(0.0, 0.25, gz) / (1.0 + gz * gz * 0.55);
+        light += uCandleLight * 1.5 * inside * max(dot(n, lc / sqrt(l2)), 0.0) / (l2 + 0.05);
+        // the crust stands in shallow pans: damp and dark along the waterline, and white where it has dried
+        vec3 crust = salt * light * (0.60 + 0.40 * smoothstep(level, level + 0.09, h) + 0.22 * smoothstep(level + 0.06, level + 0.16, h));
+        vec3 wet = crust * mix(vec3(0.46, 0.56, 0.68), vec3(0.85), smoothstep(level - 0.4, level, h)) * (1.0 - 0.9 * night);
         vec3 col = mix(wet, mirror, F) + sunPath * (1.0 - 0.6 * dry);
         col = mix(col, crust * 1.12 + mirror * 0.06 + sunPath * 0.25, dry * near);
-        gl_FragColor = vec4(col + props.rgb * 0.93 * F * (1.0 - dry), 1.0);
+        col += props.rgb * 0.93 * F * (1.0 - dry);
+        col += (max(rim, 0.0) * mix(vec3(1.15, 0.50, 0.27), vec3(0.22, 0.24, 0.42), night) - max(-rim, 0.0) * mirror * 0.9) * 0.62 * (1.0 - dry);
+        gl_FragColor = vec4(col + vec3(0.62, 0.50, 0.66) * pow(swellAt, 6.0) * 0.16 / (1.0 + uRing.w * 0.1), 1.0);
       }`,
     fog: false,
   });
@@ -168,7 +189,7 @@ export function flatsWater({ salt, ambient, side, quality, lamps }) {
   mesh.frustumCulled = false;
   mesh.name = 'flats-water';
   mesh.onBeforeRender = (renderer, scene, camera) => reflection.draw(renderer, scene, camera);
-  return { mesh, uniforms, ripples };
+  return { mesh, uniforms, ripples, reflection };
 }
 
 /** Let an object, or a whole group, be seen in the water. */
