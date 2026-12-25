@@ -141,9 +141,9 @@ export class Traces {
     const ax = Math.sin(dir - turn), az = Math.cos(dir - turn), { shoes } = this, r = this.rand;
     this._stamp(cx, cz, 0.17, (dx, dz, put) => {
       const v = dx * ax + dz * az, w = -dx * az + dz * ax, on = sole(w, v, s); if (!on) return;
-      const tread = Math.min(1, 0.55 + 1.1 * Math.abs(Math.sin(v * 230 + Math.abs(w) * 90))), lost = r();
+      const tread = Math.min(1, 0.55 + 1.1 * Math.abs(Math.sin(v * 160 + Math.abs(w) * 60))), lost = r(), clod = 0.5 + 0.5 * Math.sin(v * 71 + 3 * Math.sin(w * 97 + cx * 40) + cz * 60); // snow comes off the sole in clods
       put(WET, on * shoes[WET] * (0.62 + 0.38 * on) * k); put(SAND, on * shoes[SAND] * tread * (0.4 + 0.8 * lost) * k);
-      put(SALT, on * shoes[SALT] * tread * (0.7 + 0.3 * lost) * k); put(SNOW, on * shoes[SNOW] * (tread > 0.93 ? 1 : 0.35) * (0.6 + 0.6 * lost) * k);
+      put(SALT, on * shoes[SALT] * tread * (0.7 + 0.3 * lost) * k); put(SNOW, on * shoes[SNOW] * (0.25 + 0.75 * clod * tread) * (0.92 + 0.08 * lost) * k);
     });
     for (let c = 0; c < 4; c++) shoes[c] *= c === SNOW ? 0.72 : 0.86;
   }

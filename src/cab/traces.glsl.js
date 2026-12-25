@@ -52,7 +52,7 @@ export function driftMaterial(uniforms) {
         float h = a * (0.075 * pow(up, 1.25) + up * (0.010 * sin(p.x * 7.0 + y * 13.0 + 2.0 * sin(p.x * 3.0)) + 0.005 * sin(p.x * 19.0 - y * 23.0)));
         vec2 q = vec2(p.x / 1.9 + 0.5, p.y / 2.2); const vec2 o = vec2(0.009, 0.008);
         float foot = textureLod(tTrace, q + o, 0.0).r + textureLod(tTrace, q - o, 0.0).r + textureLod(tTrace, q + vec2(o.x, -o.y), 0.0).r + textureLod(tTrace, q + vec2(-o.x, o.y), 0.0).r;
-        return h * (1.0 - 0.78 * smoothstep(0.5, 1.7, foot - uDry.r * 4.0)) - 0.0015;
+        return mix(h, min(h, 0.22 * h + 0.0095), smoothstep(0.5, 1.7, foot - uDry.r * 4.0)) - 0.0015; // trodden snow stays, packed
       }`)
       .replace('#include <beginnormal_vertex>', 'vAt = position.xz; float dh = drift(vAt); vDeep = dh; vec3 objectNormal = normalize(vec3(dh - drift(vAt + vec2(0.012, 0.0)), 0.012, dh - drift(vAt + vec2(0.0, 0.012))));')
       .replace('#include <begin_vertex>', 'vec3 transformed = vec3(position.x, max(dh, 0.0) + 0.0012, position.z);');
