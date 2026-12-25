@@ -4,7 +4,8 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 import { createServer } from 'vite';
 import { launch } from '../browser.mjs';
 
-const DIRS = { L: 'lobby', 21: 'library', '-3': 'abandoned', cab: 'cab' };
+const DIRS = { L: 'lobby', 21: 'library', cab: 'cab' };
+if (process.argv.includes('-3')) throw new Error('Floor -3 has three lamps that fail one by one, each baked by itself: use scripts/bake/abandoned/light.mjs');
 const passes = Number(process.env.PASSES || 4), pageCount = Number(process.env.PAGES || 3);
 const root = new URL('../../', import.meta.url).pathname;
 const server = await createServer({ root, logLevel: 'error', server: { port: 0, hmr: false } });

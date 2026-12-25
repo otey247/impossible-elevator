@@ -2,9 +2,11 @@ import { settings } from '../core/settings.js';
 import * as THREE from 'three';
 import { World } from '../core/world.js';
 import { Portal } from '../core/portal.js';
-import { CAB } from '../cab/cab.js';
+import { CAB, CAB_LIGHT } from '../cab/cab.js';
 import { distanceOnly } from '../core/post.js';
-import { captureEnvironment } from '../core/gi.js';
+import { loadRoom } from '../core/room.js';
+import roomNewUrl from '../assets/abandoned/room_new.webp?url';
+import roomOldUrl from '../assets/abandoned/room_old.webp?url';
 import { loadBytes, loadTexture } from '../core/assets.js';
 import { Moment, ease } from '../core/moment.js';
 import { buildCar } from './abandoned/car.js';
@@ -34,13 +36,10 @@ export const meta = { id: '-3', label: '-3', level: -3, name: 'Decades Later', s
  * visitor looks at the car they came in, and sees who wrote the question. The years come back all at once.
  */
 
-/** The good car's light grid as main.js lays it out. */
-const CAB_GRID = { min: [-0.86, 0.08, 0.2], max: [0.86, 2.38, 2.12], res: [6, 7, 6] };
-
 export const load = async () => {
   const picture = async (url) => (await loadTexture(url, { mips: false })).image;
-  const [light, cabLight, walls, grime, mirror, leaves] = await Promise.all([loadBytes(lightUrl), loadBytes(cabLightUrl), picture(wallsUrl), picture(grimeUrl), picture(mirrorUrl), loadTexture(leavesUrl)]);
-  return { light, cabLight, walls, grime, mirror, leaves };
+  const [roomNew, roomOld, light, cabLight, walls, grime, mirror, leaves] = await Promise.all([loadRoom(roomNewUrl), loadRoom(roomOldUrl), loadBytes(lightUrl), loadBytes(cabLightUrl), picture(wallsUrl), picture(grimeUrl), picture(mirrorUrl), loadTexture(leavesUrl)]);
+  return { roomNew, roomOld, light, cabLight, walls, grime, mirror, leaves };
 };
 
 /* ---------------- the timetable of the moment, in seconds ---------------- */
@@ -165,7 +164,7 @@ export function create(ctx) {
   const WARM = new THREE.Color(1.0, 0.80, 0.55), COLD = world.spill.clone(), WHITE = new THREE.Color(1, 1, 1);
 
   /* ---------------- setting the light ---------------- */
-  const grid = new MixedGrid(assets.light, { bytes: assets.cabLight, spec: CAB_GRID });
+  const grid = new MixedGrid(assets.light, { bytes: assets.cabLight, spec: CAB_LIGHT });
   scene.add(grid);
   /** old: strength of the dying tube; shaft: of the hatch; door: of the good car; good: of the lamps as new. */
   function light(old, shaftK, door, good, air = 0) {
@@ -210,8 +209,9 @@ export function create(ctx) {
     },
   };
   /* What metal and glass reflect, in both ages. */
-  const capture = (young) => { cab.setDoors(young ? 0 : JAM); wholly(young); plants.uniforms.uGrow.value = young ? -1 : plants.full; mirror.pose(young ? 12 : -1, () => 0, 99); return captureEnvironment(ctx.renderer, ctx.pmrem, scene, GRID.from, { hide: unseen, size: young ? 256 : 128 }); };
-  const env = { young: capture(true), old: capture(false) };
+  const pose = (young) => () => { cab.setDoors(young ? 0 : JAM); wholly(young); plants.uniforms.uGrow.value = young ? -1 : plants.full; mirror.pose(young ? 12 : -1, () => 0, 99); return { from: GRID.from, hide: unseen, width: young ? 1024 : 512 }; };
+  world.gi.pictures = { 'abandoned/room_new': pose(true), 'abandoned/room_old': pose(false) };
+  const env = { young: ctx.assets.roomNew(ctx.pmrem), old: ctx.assets.roomOld(ctx.pmrem) };
   scene.environment = env.old;
 
   /* ---------------- the landing (no gate here: the doorway is the car's own) ---------------- */

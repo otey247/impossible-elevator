@@ -12,7 +12,8 @@ import { Portal } from '../core/portal.js';
 import { distanceOnly } from '../core/post.js';
 import { bakeStatic } from './abandoned/bake.js';
 import { LightGrid } from '../core/gi.js';
-import { loadRoom } from './lobby/room.js';
+import { loadRoom } from '../core/room.js';
+import roomUrl from '../assets/lobby/room.webp?url';
 import { loadBytes } from '../core/assets.js';
 import lightUrl from '../assets/lobby/light.bin?url';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -28,7 +29,7 @@ export const meta = { id: 'L', label: 'L', level: 1, name: 'The Lobby', subtitle
 const GRID = { min: [-8.6, 0.3, -20.6], max: [8.6, 7.2, -0.4], res: [14, 7, 16], from: [0, 2.6, -8.6], far: 70 };
 
 export async function load() {
-  const [light, street, stones, room] = await Promise.all([loadBytes(lightUrl), loadStreet(), loadStones(), loadRoom()]);
+  const [light, street, stones, room] = await Promise.all([loadBytes(lightUrl), loadStreet(), loadStones(), loadRoom(roomUrl)]);
   return { light, street, stones, room };
 }
 
@@ -133,6 +134,7 @@ export function create(ctx) {
   scene.add(new LightGrid(GRID, ctx.assets.light));
   world.gi = {
     spec: GRID, unseen: [A.chandelier.air, A.chandelier.halo],
+    pictures: { 'lobby/room': () => ({ from: GRID.from, hide: world.gi.unseen }) },
     prepare() {
       for (const o of [interior.decals.wash, interior.decals.blob, ...world.gi.unseen]) if (o) o.visible = false;
       for (const l of [bankLight, onyxLight, loungeLight, entryLight]) { l.castShadow = true; l.shadow.mapSize.set(512, 512); l.shadow.bias = -0.004; l.shadow.normalBias = 0.03; l.shadow.camera.near = 0.35; }

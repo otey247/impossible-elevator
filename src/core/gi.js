@@ -145,27 +145,3 @@ export function installLightGrid() {
     #endif
     clearcoatRadiance += coatRadiance;`);
 }
-
-/**
- * The room as its own environment map: what polished brass and marble in it reflect.
- * `hide` is a list of things left out (halos, dust, sprites that would smear).
- */
-export function captureEnvironment(renderer, pmrem, scene, from, { size = 256, near = 0.05, far = 200, hide = [], sigma = 0 } = {}) {
-  const shown = hide.filter((o) => o.visible);
-  shown.forEach((o) => { o.visible = false; });
-  const rt = new THREE.WebGLCubeRenderTarget(size, { type: THREE.HalfFloatType });
-  const cam = new THREE.CubeCamera(near, far, rt);
-  cam.position.set(...from);
-  const auto = scene.matrixWorldAutoUpdate, clear = renderer.autoClear;
-  scene.updateMatrixWorld(true);
-  scene.matrixWorldAutoUpdate = false;
-  renderer.autoClear = true;
-  renderer.shadowMap.needsUpdate = true;
-  cam.update(renderer, scene);
-  const env = pmrem.fromCubemap(rt.texture).texture;
-  renderer.autoClear = clear;
-  scene.matrixWorldAutoUpdate = auto;
-  shown.forEach((o) => { o.visible = true; });
-  rt.dispose();
-  return env;
-}

@@ -1,15 +1,16 @@
 import * as THREE from 'three';
-import roomUrl from '../../assets/lobby/room.webp?url';
 
 /*
- * What polished brass and marble in the hall reflect. Taking this picture at start meant drawing the whole hall six
- * times over, so it was taken once (scripts/bake/lobby/room.mjs) and is kept as a world map of light on a logarithmic scale.
+ * What brass, glass and lacquer in a room reflect. Taking this picture at start meant drawing the whole room six
+ * times over before anything could be seen, so it is taken once (scripts/bake/rooms.mjs) and kept as a world map of
+ * light on a logarithmic scale.
  */
-const WIDTH = 1024, HEIGHT = 512, SCALE = 24, STOPS = 13; // light c is stored as log2(1 + SCALE c) / STOPS
+const SCALE = 24, STOPS = 13; // light c is stored as log2(1 + SCALE c) / STOPS
 
 /** The picture, ready to become an environment map: call the result with a PMREMGenerator. */
-export async function loadRoom() {
-  const img = new Image(); img.src = roomUrl; await img.decode();
+export async function loadRoom(url) {
+  const img = new Image(); img.src = url; await img.decode();
+  const WIDTH = img.width, HEIGHT = img.height;
   return (pmrem) => {
     const c = document.createElement('canvas'); c.width = WIDTH; c.height = HEIGHT;
     const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
@@ -22,14 +23,17 @@ export async function loadRoom() {
   };
 }
 
-/** Takes the picture (only used by the bake script, so it is not part of the page). */
-export function photographRoom(renderer, { scene, gi }) {
+/** Takes the picture (only used by the bake script, so it is not part of the page). `hide`: things too small or too restless to reflect. */
+export function photographRoom(renderer, scene, { from, hide = [], width: WIDTH = 1024 }) {
+  const HEIGHT = WIDTH / 2, intensity = scene.environmentIntensity, shown = hide.filter((o) => o.visible);
   const cube = new THREE.WebGLCubeRenderTarget(512, { type: THREE.HalfFloatType }), camera = new THREE.CubeCamera(0.05, 200, cube);
-  camera.position.set(...gi.spec.from);
-  for (const o of gi.unseen) o.visible = false;
+  camera.position.set(...from);
+  for (const o of shown) o.visible = false;
   scene.environmentIntensity = 0; // light from the lamps and the walls, not reflections of reflections
   scene.updateMatrixWorld(true); renderer.autoClear = true; renderer.shadowMap.needsUpdate = true;
   camera.update(renderer, scene);
+  scene.environmentIntensity = intensity;
+  for (const o of shown) o.visible = true;
   const flat = new THREE.WebGLRenderTarget(WIDTH, HEIGHT, { type: THREE.FloatType }), sheet = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({ // unroll the cube
     uniforms: { t: { value: cube.texture } }, depthTest: false, vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
     fragmentShader: 'varying vec2 vUv; uniform samplerCube t; void main() { float a = (vUv.x - 0.5) * 6.2831853, e = (vUv.y - 0.5) * 3.14159265; gl_FragColor = textureCube(t, vec3(cos(e) * cos(a), sin(e), cos(e) * sin(a))); }',

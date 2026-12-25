@@ -10,6 +10,12 @@ import { finish, floorFinish, finishTextures, scaled, terrazzo, pressFingers, LE
 import { certificate, castPlate, diffuser, downlight, panelGlass, scratchedPane } from './plates.js';
 
 // Cab dimensions (metres). Door plane is z = 0, interior extends to +z.
+/**
+ * Where its bounced light is kept (see core/gi.js). The room is given a little larger than it is: on its very edge,
+ * rounding would decide row by row what the walls reflect.
+ */
+export const CAB_LIGHT = { min: [-0.86, 0.08, 0.2], max: [0.86, 2.38, 2.12], res: [6, 7, 6], from: [0, 1.4, 1.25], room: [[-0.97, -0.02, 0.10], [0.97, 2.47, 2.22]] };
+
 export const CAB = {
   W: 1.9, D: 2.2, H: 2.45,
   wall: 0.1, front: 0.12,

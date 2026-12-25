@@ -4,14 +4,16 @@ import { Portal } from './core/portal.js';
 import { PortalRenderer } from './core/renderer.js';
 import { PostFX, installDistanceOutput } from './core/post.js';
 import { installBend } from './core/bend.js';
-import { installLightGrid, LightGrid, captureEnvironment } from './core/gi.js';
+import { installLightGrid, LightGrid } from './core/gi.js';
+import { loadRoom } from './core/room.js';
 import { loadBytes, loadTexture } from './core/assets.js';
 import cabLightUrl from './assets/cab/light.bin?url';
+import cabRoomUrl from './assets/cab/room.webp?url';
 import doorsUrl from './assets/finale/doors.webp?url';
 import { Player } from './core/player.js';
 import { AudioEngine } from './core/audio.js';
 import { Voice } from './core/voice.js';
-import { buildCab, CAB } from './cab/cab.js';
+import { buildCab, CAB_LIGHT } from './cab/cab.js';
 import { loadShaft } from './cab/shaft.js';
 import { loadFinish } from './cab/finish.js';
 import { Elevator } from './cab/elevator.js';
@@ -107,17 +109,17 @@ async function build() {
 
   // ---- the cab ----
   const doors = await loadTexture(doorsUrl); // a picture of every floor, seen through its door
-  await Promise.all([loadShaft(doors), loadFinish()]);
+  const [cabRoom] = await Promise.all([loadRoom(cabRoomUrl), loadShaft(doors), loadFinish()]);
   const cabWorld = new World('cab', { movement: 'walk', exposure: 1.0, bounds: 30 });
   const cab = buildCab({ seed: 1 });
   cabWorld.add(cab.root);
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const spec = { min: [-0.86, 0.08, 0.2], max: [0.86, 2.38, 2.12], res: [6, 7, 6], from: [0, 1.4, 1.25], room: [[-0.97, -0.02, 0.10], [0.97, 2.47, 2.22]] }; // the room a little larger than it is: on its very edge, rounding would decide row by row what the walls reflect
+  const spec = CAB_LIGHT;
   cab.grid = new LightGrid(spec, await loadBytes(cabLightUrl));
   cabWorld.scene.add(cab.grid);
   cab.setLightLevel(1);
-  cabWorld.gi = { spec };
-  cabWorld.scene.environment = captureEnvironment(renderer, pmrem, cabWorld.scene, spec.from);
+  cabWorld.gi = { spec, pictures: { 'cab/room': () => ({ from: spec.from }) } };
+  cabWorld.scene.environment = cabRoom(pmrem);
   cabWorld.surface = 'stone';
   cabWorld.bloom = { strength: 0.14, radius: 0.35, threshold: 1.0 }; // the ceiling light is large: more than this fogs the view from the back of the car
   // the back-wall mirror is a real reflection: a portal that looks back into its own world

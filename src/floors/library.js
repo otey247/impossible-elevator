@@ -13,7 +13,9 @@ import { buildGateWall, buildClock, buildReadingTable, buildLadder, buildRope, b
 import { buildWhale } from './library/whale.js';
 import { T } from './library/swim.js';
 import { Moment, ease } from '../core/moment.js';
-import { LightGrid, captureEnvironment } from '../core/gi.js';
+import { LightGrid } from '../core/gi.js';
+import { loadRoom } from '../core/room.js';
+import roomUrl from '../assets/library/room.webp?url';
 import { loadBytes } from '../core/assets.js';
 import lightUrl from '../assets/library/light.bin?url';
 import whaleUrl from '../assets/library/whale.bin?url';
@@ -30,7 +32,7 @@ const GRID = {
   from: [0, 1.9, ZC], room: [[-7.6, 0, ZC - 7.5], [7.6, HC, ZC + 7.5]],
 };
 
-export const load = async () => { const [light, whale] = await Promise.all([loadBytes(lightUrl), loadBytes(whaleUrl)]); return { light, whale }; };
+export const load = async () => { const [light, whale, room] = await Promise.all([loadBytes(lightUrl), loadBytes(whaleUrl), loadRoom(roomUrl)]); return { light, whale, room }; };
 
 export function create(ctx) {
   const TM = [performance.now()];
@@ -231,10 +233,12 @@ export function create(ctx) {
 
   /* ---------------- bounced light, reflections and the air ---------------- */
   world.scene.add(new LightGrid(GRID, ctx.assets.light));
+  const restless = [halos, dust.points, flock.mesh, glow, beam, ...whale.meshes];
   world.gi = {
     spec: GRID,
+    pictures: { 'library/room': () => ({ from: GRID.from, hide: restless }) },
     prepare() {
-      for (const o of [halos, dust.points, flock.mesh, glow, beam, ...whale.meshes]) o.visible = false;
+      for (const o of restless) o.visible = false;
       // five storeys are as many as a probe can see
       const m = new THREE.Matrix4(), at = new THREE.Vector3();
       root.traverse((o) => {
@@ -245,7 +249,7 @@ export function create(ctx) {
       });
     },
   };
-  world.scene.environment = captureEnvironment(ctx.renderer, ctx.pmrem, world.scene, GRID.from, { hide: [halos, dust.points, flock.mesh, glow, beam, ...whale.meshes] });
+  world.scene.environment = ctx.assets.room(ctx.pmrem);
   world.volume = {
     far: 42, steps: 28,
     uniforms: {
