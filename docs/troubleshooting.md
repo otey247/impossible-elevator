@@ -14,7 +14,7 @@ Resolution, then detail, drops in three steps when the frame rate stays below 40
 
 ## Loading takes a while
 
-The page is about 13 MB and builds every floor before the start screen opens. Without a GPU this takes about ten seconds. During development, `?only=L,7` loads just those floors.
+The page is about 13 MB and builds every floor before the start screen opens. Without a GPU this takes 10 to 25 seconds. During development, `?only=L,7` loads just those floors.
 
 ## A ride takes longer than usual
 
