@@ -155,7 +155,7 @@ export function buildBreakup(env, assets, light) {
   })); grains.frustumCulled = false; grains.renderOrder = 13; grains.visible = false; grains.name = 'spray'; objects.push(grains);
 
   /* ---------- one voyage ---------- */
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), q2 = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), ax = new THREE.Vector3(), e = new THREE.Vector3(), pose = {}, pose2 = {};
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), q2 = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), ax = new THREE.Vector3(), e = new THREE.Vector3(), NONE = new THREE.Quaternion(), pose = {}, pose2 = {};
   const begin = (course, aim) => {
     const line = layCrack(aim), R = mulberry32(5), P = [], share = high ? 1 : 0.58, puff = (x, y, z, t0, life, size, rise, thick, dx = 0, dz = 0, sink = 0) => { if (P.length < MAXP) P.push([x, y, z, t0, life, size, rise, thick, R(), dx, dz, sink]); };
     for (const h of held) { // each lets go where she will be by then, with the way she has on her
@@ -178,6 +178,8 @@ export function buildBreakup(env, assets, light) {
     course.at(t, pose); course.at(t + 0.05, pose2); U.uVel.value.set(pose2.x - pose.x, pose2.y - pose.y, pose2.z - pose.z).multiplyScalar(20);
     crack.visible = t > T.crack && t < T.end - 1.5; puffs.visible = t > T.crack; grains.visible = t > T.crack && t < 47;
     const on = t > T.heave - 0.4 && t < T.end - 0.2;
+    for (const { im } of sets) { im.visible = on; if (im.userData.twin) im.userData.twin.visible = on; }
+    if (!on) return;
     for (const f of ring) { // up on edge as she heaves, down again behind her, awash until the berth freezes over
       const h = t - (T.heave + f.lag * 0.5), kick = ease(0, 0.5 + f.lag * 0.3, h), fall = ease(T.free + 0.4 + f.lag, T.free + 1.5 + f.lag, t), back = ease(T.home - 1.2 + f.lag * 0.4, T.home - 0.2 + f.lag * 0.4, t) * 0.45, sunk = ease(T.end - 4.5 + f.lag * 0.8, T.end - 1.2 + f.lag * 0.4, t);
       const heave = Math.sin(t * 3.4 + f.lx * 0.12) * f.s * 0.10 * ease(T.heave, T.heave + 1, t) * (1 - fall), up_ = Math.max(kick * (1 - fall), back * (1 - sunk));
@@ -193,15 +195,15 @@ export function buildBreakup(env, assets, light) {
         const k = Math.min(f, h.lands), rest = f - h.lands; p.copy(h.from).addScaledVector(h.vel, k); p.y -= 4.905 * k * k;
         q.setFromAxisAngle(h.spin, h.rate * k).multiply(h.turned);
         if (rest > 0) { // into the water, or flat on the ice, where the snow has it by the time anyone looks again
-          ax.set(0, 1, 0).applyQuaternion(q); q2.setFromUnitVectors(ax, e.set(0, ax.y < 0 ? -1 : 1, 0)); q.premultiply(q2.slerp(new THREE.Quaternion(), 1 - ease(0, 0.22, rest) * 0.93));
+          ax.set(0, 1, 0).applyQuaternion(q); q2.setFromUnitVectors(ax, e.set(0, ax.y < 0 ? -1 : 1, 0)); q.premultiply(q2.slerp(NONE, 1 - ease(0, 0.22, rest) * 0.93));
           p.y = h.wet ? -0.3 - h.thick * 0.3 - 1.4 * ease(0, 0.7, rest) + 1.5 * ease(0.7, 2.2, rest) - 1.6 * ease(T.home - 9, T.home - 3, t) : h.floor + h.thick * 0.32 - (h.thick + 0.3) * ease(35, 47, t);
         }
         h.m.compose(p, q, s.set(h.size, h.thick, h.size * h.long));
       }
     }
-    for (const { im, mine } of sets) { im.visible = on; mine.forEach((f, i) => im.setMatrixAt(i, f.m)); im.instanceMatrix.needsUpdate = true; if (im.userData.twin) im.userData.twin.visible = on; }
+    for (const { im, mine } of sets) { mine.forEach((f, i) => im.setMatrixAt(i, f.m)); im.instanceMatrix.needsUpdate = true; }
   };
   const rest = () => { U.uAt.value = -1; for (const o of [crack, puffs, grains]) o.visible = false; for (const { im } of sets) { im.visible = false; if (im.userData.twin) im.userData.twin.visible = false; } };
   rest();
-  return { objects, begin, play, rest, held };
+  return { objects, begin, play, rest };
 }

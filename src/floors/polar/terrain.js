@@ -304,12 +304,12 @@ export function floeMaterial(env, light, moving = false) {
       float mist = pN2(q.xz * 2.4 + vRnd * 30.0) * 0.6 + pN2(vPat.xz * 7.0 + vPat.y * 3.0) * 0.4;
       ${moving ? 'sbSnow = smoothstep(0.55, 0.8, vOn.y) * smoothstep(0.26, 0.36, mist + 0.12 * vOn.y) * step(vRnd, 1.0);' : 'sbSnow = smoothstep(0.24, 0.46, sbN.y + (mist - 0.5) * 0.7);'}
       sbSnow = max(sbSnow, smoothstep(0.30, 0.02, vWPos.y - max((fieldAt(vWPos.xz).a - 0.5) * 0.4, 0.0) - 0.20 * mist) * 0.9);
-      float frost = smoothstep(0.40, 0.50, abs(vLoc.y)) * side * 0.5 + smoothstep(0.35, 0.85, mist + 0.2 * (1.0 - side)) * 0.45 + 0.30 + smoothstep(0.012, 0.0, ck) * 0.2 + d.g * 0.15;
+      float frost = smoothstep(0.40, 0.50, abs(vLoc.y)) * side * 0.5 + smoothstep(0.35, 0.85, mist + 0.2 * (1.0 - side)) * 0.45 + 0.30 + smoothstep(0.012, 0.0, ck) * 0.2 + d.g * 0.15${moving ? ' + step(1.0, vRnd) * (0.35 * mist + 0.12)' : ''};
       vec3 ice = mix(vec3(0.05, 0.14, 0.19), vec3(0.24, 0.41, 0.48), col_ * side + 0.25 * d.b);
       diffuseColor.rgb = mix(mix(ice, vec3(0.58, 0.70, 0.77), clamp(frost, 0.0, 0.9)), vec3(0.86, 0.90, 0.95), sbSnow);
       roughnessFactor = mix(mix(0.20, 0.70, clamp(frost * 1.2 + col_ * 0.2, 0.0, 1.0)), 0.75, sbSnow);
       // how much light passes: thin edges glow, cracks scatter it
-      sbT = vec3(0.09, 0.30, 0.40) * (0.30 + 0.8 * col_ * side + 0.35 * frost) * (1.0 - 0.75 * sbSnow); sbL = shipLight(vWPos.xz);`,
+      sbT = vec3(0.09, 0.30, 0.40) * (0.30 + 0.8 * col_ * side + 0.35 * frost) * (1.0 - 0.75 * sbSnow)${moving ? ' * (0.15 + 0.9 * mist * mist + 0.35 * smoothstep(0.03, 0.0, ck))' : ''}; sbL = shipLight(vWPos.xz);`,
     normal: `{ vec3 n = sbN; float e_ = 0.02; vec3 p = vPat * 5.0; float n0 = pN2(p.xz + p.y), n1 = pN2(p.xz + vec2(0.2, 0.0) + p.y), n2 = pN2(p.xz + vec2(0.0, 0.2) + p.y);
       vec2 cr = (texture2D(uSnowT, vPat.xz * vec2(0.9, 0.55) + vRnd * 5.0).xy - 0.5) * 1.5 * smoothstep(0.35, 0.8, abs(vOn.y));
       normal = toView(normalize(n + vec3(n0 - n1 + cr.x, 0.0, n0 - n2 + cr.y) * mix(0.45, 0.75, sbSnow))); }`,
