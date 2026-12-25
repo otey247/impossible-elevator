@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { clipShader } from '../common.js';
-import { AF, AO, PW, T30, BOARDS, ROWH } from './build.js';
+import { AF, AO, PW, T30, BOARDS, ROWH, P, HC, ZC, Z1 } from './build.js';
 
 /*
  * Lighting for an infinite, instanced library.
@@ -24,6 +24,24 @@ export const FOG_TINT_GLSL = /* glsl */`
     float up = smoothstep(0.0, 42.0, dy), dn = smoothstep(0.0, 42.0, -dy);
     return vec3(1.0) + vec3(8.6, 7.6, 6.0) * up * up - vec3(0.78, 0.72, 0.6) * dn;
   }`;
+
+/** GLSL: the globes hang on rods and may swing. uSway: metres at the globe, seconds. Lamps of one gallery swing out of step. */
+export const SWAY_GLSL = /* glsl */`
+  uniform vec2 uSway;
+  vec3 sway(vec3 p) { // p: from the gallery's centre and floor
+    if (uSway.x == 0.0 || abs(length(p.xz) - 4.2) > 0.35 || p.y < 2.2) return vec3(0.0);
+    float ph = dot(sign(p.xz), vec2(1.3, 2.1)), k = uSway.x * (${HC.toFixed(2)} - p.y) / 0.88;
+    return vec3(sin(uSway.y * 2.9 + ph), 0.0, 0.6 * cos(uSway.y * 2.6 + ph * 1.7)) * k;
+  }
+  vec3 swayWorld(vec3 w) {
+    bool here = w.z > ${((ZC + Z1) / 2).toFixed(3)}; float s = here ? 1.0 : -1.0, y = mod(w.y + 0.25, ${P.toFixed(2)}) - 0.25;
+    return sway(vec3(s * w.x, y, s * (w.z - (here ? ${ZC.toFixed(3)} : ${Z1.toFixed(3)})))) * vec3(s, 1.0, s);
+  }`;
+/** The same on this side: moves `out` from the resting place `p` of a globe, in the frame of its gallery. */
+export function swayed(p, amp, t, out) {
+  const ph = Math.sign(p.x) * 1.3 + Math.sign(p.z) * 2.1;
+  return out.set(p.x + Math.sin(t * 2.9 + ph) * amp, p.y, p.z + 0.6 * Math.cos(t * 2.6 + ph * 1.7) * amp);
+}
 
 /** GLSL: how far inside a gallery's open shaft a point stands, 0 at the balustrade. Both galleries, every storey. */
 export const shaftGLSL = ({ radius, z0, z1 }) => /* glsl */`
@@ -72,6 +90,8 @@ export function createLampLighting({ pitch, levelLamps, staticLamps, shaft }) {
     uPitch: { value: pitch },
     uStrip: { value: new THREE.Color(1.0, 0.69, 0.38).multiplyScalar(13) },
     uShaftLight: { value: SHAFT_LIGHT.clone().multiplyScalar(shaft.light) },
+    uBeast: { value: Array.from({ length: 6 }, () => new THREE.Vector4(0, -99, 0, 0.001)) }, uBeastOn: { value: 0 }, // something large between the lamps and the shelves: balls, centre and radius
+    uSway: { value: new THREE.Vector2() },
   };
 
   const VERT_PARS = 'varying vec3 vLW;\n';
@@ -91,7 +111,7 @@ export function createLampLighting({ pitch, levelLamps, staticLamps, shaft }) {
     ${FOG_TINT_GLSL}
     ${shaftGLSL(shaft)}
     ${shelfGLSL(shaft)}
-    uniform vec3 uShaftLight, uStrip;
+    uniform vec3 uShaftLight, uStrip; uniform vec4 uBeast[6]; uniform float uBeastOn;
     // region: x = zmin, y = zmax, z = soft edge, w = range
     // up: fraction of the light the lamp throws upward (shaded tops)
     void libLamp(vec3 lp, vec3 lc, vec4 rg, float up, vec3 N, vec3 V, PhysicalMaterial material, inout ReflectedLight rl) {
@@ -109,6 +129,7 @@ export function createLampLighting({ pitch, levelLamps, staticLamps, shaft }) {
       rl.directSpecular += irr * BRDF_GGX(L, V, N, material);
     }`;
   const FRAG = /* glsl */`
+    float beastLit = 1.0;
     {
       float lvl = floor((vLW.y + 0.25) / uPitch);
       vec3 off = vec3(0.0, lvl * uPitch, 0.0);
@@ -128,6 +149,11 @@ export function createLampLighting({ pitch, levelLamps, staticLamps, shaft }) {
       vec3 shaftIrr = uShaftLight * (saturate(dot(geometryNormal, shaftL)) * libShaft(vLW, 0.16));
       reflectedLight.directDiffuse += shaftIrr * BRDF_Lambert(material.diffuseContribution);
       reflectedLight.directSpecular += shaftIrr * BRDF_GGX(shaftL, geometryViewDir, geometryNormal, material);
+      if (uBeastOn > 0.5) {
+        vec3 nw = (vec4(geometryNormal, 0.0) * viewMatrix).xyz;
+        for (int i = 0; i < 6; i++) { vec3 d = uBeast[i].xyz - vLW; float l2 = dot(d, d), r2 = uBeast[i].w * uBeast[i].w; beastLit *= 1.0 - 0.8 * min(1.0, 1.25 * r2 / max(l2, r2)) * saturate(dot(nw, d) * inversesqrt(l2) * 0.85 + 0.15); }
+        reflectedLight.directDiffuse *= beastLit; reflectedLight.directSpecular *= beastLit;
+      }
     }`;
   const FOG = /* glsl */`
     #ifdef USE_FOG
@@ -145,6 +171,7 @@ export function createLampLighting({ pitch, levelLamps, staticLamps, shaft }) {
       s.fragmentShader = s.fragmentShader
         .replace('#include <lights_physical_pars_fragment>', `#include <lights_physical_pars_fragment>\n${FRAG_PARS}`)
         .replace('#include <lights_fragment_end>', `${FRAG}\n#include <lights_fragment_end>`)
+        .replace('#include <aomap_fragment>', '#include <aomap_fragment>\n\treflectedLight.indirectDiffuse *= beastLit; reflectedLight.indirectSpecular *= beastLit;')
         .replace('#include <fog_fragment>', FOG);
       if (extra) extra(s);
     };
@@ -169,6 +196,41 @@ export function createLampLighting({ pitch, levelLamps, staticLamps, shaft }) {
 
   return { uniforms: U, patch, patchFogOnly };
 }
+
+const AGE = /* glsl */`
+  float ag21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+  float an21(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(ag21(i), ag21(i + vec2(1, 0)), f.x), mix(ag21(i + vec2(0, 1)), ag21(i + vec2(1, 1)), f.x), f.y); }
+  float ago(vec3 p) { vec2 q = abs(p.xz - vec2(0.0, p.z > ${((ZC + Z1) / 2).toFixed(3)} ? ${ZC.toFixed(3)} : ${Z1.toFixed(3)})); return max(q.y, q.y * 0.5 + q.x * 0.8660254); } // metres from the middle of the gallery, to the wall it lies before
+`;
+/**
+ * A few hundred years of readers, laid over a material by where it is. floor: polish walked off along the balustrade and
+ * before the shelves, rings and ink; rug: the pile trodden flat down the middle; wood: dust on whatever faces up behind the shelf edge.
+ */
+export const aged = (kind) => (s) => {
+  const colour = {
+    floor: /* glsl */`
+      vec2 g = vLW.xz + floor((vLW.y + 0.25) / uPitch) * 7.3; float a = ago(vLW), dull = an21(g * 1.7) * 0.55 + an21(g * 7.0) * 0.3 + an21(g * 31.0) * 0.15;
+      float walked = smoothstep(0.55, 0.0, abs(a - 3.75)) + smoothstep(0.4, 0.0, abs(a - 6.65)); worn = saturate(walked * 0.7 * smoothstep(0.25, 0.7, dull) + 0.35 * smoothstep(0.55, 0.8, dull));
+      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.72 + vec3(0.050, 0.036, 0.022), worn);
+      vec2 c = floor(g / 1.3), o = (vec2(ag21(c), ag21(c + 17.0)) * 0.7 + 0.15) * 1.3 + c * 1.3; float d = length(g - o) + (an21(g * 9.0) - 0.5) * 0.03, pick = ag21(c + 5.0);
+      if (pick < 0.16) diffuseColor.rgb *= 1.0 - 0.38 * smoothstep(0.009, 0.002, abs(d - 0.045)) * smoothstep(0.2, 0.6, an21(g * 21.0)); // where a cup stood
+      else if (pick < 0.24) { float blot = smoothstep(0.075, 0.055, d + (an21(g * 26.0) - 0.5) * 0.07); diffuseColor.rgb *= 1.0 - 0.75 * blot; worn *= 1.0 - blot; } // ink
+      else if (pick < 0.38) diffuseColor.rgb *= 1.0 - 0.22 * smoothstep(0.42, 0.1, d + (an21(g * 5.0) - 0.5) * 0.4); // water, long ago
+      float scratch = smoothstep(0.90, 0.97, an21(vec2(dot(g, vec2(0.8, 0.6)) * 3.0, dot(g, vec2(-0.6, 0.8)) * 130.0))) + smoothstep(0.92, 0.98, an21(vec2(dot(g, vec2(0.3, -0.95)) * 2.0, dot(g, vec2(0.95, 0.3)) * 110.0)));
+      diffuseColor.rgb *= 1.0 + 0.45 * scratch * worn; diffuseColor.rgb *= 1.0 - 0.45 * smoothstep(6.93, 7.12, a);`,
+    rug: /* glsl */`
+      float a = ago(vLW), n = an21(vLW.xz * 3.1) * 0.6 + an21(vLW.xz * 13.0) * 0.4, tread = smoothstep(0.75, 0.0, abs(a - 5.2 - 0.25 * sin(vLW.x * 0.9))) * smoothstep(0.25, 0.75, n); worn = tread;
+      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.75 + vec3(0.060, 0.040, 0.028), tread * 0.55); diffuseColor.rgb *= 0.80 + 0.36 * an21(vLW.xz * 160.0) * (0.6 + 0.4 * n);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.16, 0.14, 0.12), 0.5 * smoothstep(0.93, 0.97, an21(vLW.xz * 47.0)));`,
+  }[kind];
+  s.fragmentShader = s.fragmentShader.replace('#include <lights_physical_pars_fragment>', `${AGE}\n#include <lights_physical_pars_fragment>`);
+  if (kind === 'wood') s.fragmentShader = s.fragmentShader.replace('#include <normal_fragment_maps>', /* glsl */`#include <normal_fragment_maps>
+      { vec3 up = (viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz; float a = ago(vLW), storey = mod(vLW.y + 0.25, uPitch) - 0.25, settled = smoothstep(0.75, 0.95, dot(normalize(vNormal), up)) * step(${(AF - 0.03).toFixed(3)}, a);
+        float dust = settled * (0.35 + 0.65 * an21(vLW.xz * 24.0)) * smoothstep(0.0, 0.02, a - ${AF.toFixed(3)} + 0.03 * an21(vLW.xz * 60.0));
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.20, 0.175, 0.145), dust * 0.62); roughnessFactor = mix(roughnessFactor, 0.95, dust);
+        float edge = smoothstep(0.02, 0.0, abs(a - ${AF.toFixed(3)})) * smoothstep(0.45, 0.8, an21(vec2(vLW.x - vLW.z, storey) * vec2(11.0, 60.0))); diffuseColor.rgb *= 1.0 + 0.5 * edge; } // the shelf edges are rubbed pale by sleeves and spines`);
+  else s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>\n\tfloat worn = 0.0; {${colour}}`).replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>\n\troughnessFactor = mix(roughnessFactor, ${kind === 'floor' ? '0.62' : '0.85'}, worn);`);
+};
 
 /** The warm void beyond the last gallery: same tint as the fog, by view direction. */
 export function voidDome() {

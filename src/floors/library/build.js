@@ -208,11 +208,11 @@ export function buildGalleryLevel(M, { A, S0, PB, BAL }) {
   // two globe lamps, transversally placed at the far corners of the shaft
   for (const phi of GLOBE_PHI) {
     const r = 4.2, x = Math.sin(phi) * r, z = Math.cos(phi) * r;
-    A.add(M.brass, new THREE.CylinderGeometry(0.012, 0.012, 0.66, 6).translate(x, HC - 0.33, z));
-    A.add(M.brass, new THREE.CylinderGeometry(0.09, 0.05, 0.06, 16).translate(x, HC - 0.03, z));
-    A.add(M.brass, new THREE.CylinderGeometry(0.05, 0.075, 0.07, 16).translate(x, 2.95, z));
+    A.add(M.rod, new THREE.CylinderGeometry(0.012, 0.012, 0.66, 6).translate(x, HC - 0.33, z));
+    A.add(M.rod, new THREE.CylinderGeometry(0.09, 0.05, 0.06, 16).translate(x, HC - 0.03, z));
+    A.add(M.rod, new THREE.CylinderGeometry(0.05, 0.075, 0.07, 16).translate(x, 2.95, z));
     A.add(M.globe, new THREE.SphereGeometry(0.21, 20, 12).translate(x, 2.72, z));
-    A.add(M.brass, new THREE.TorusGeometry(0.212, 0.008, 4, 24).rotateX(Math.PI / 2).translate(x, 2.72, z));
+    A.add(M.rod, new THREE.TorusGeometry(0.212, 0.008, 4, 24).rotateX(Math.PI / 2).translate(x, 2.72, z));
     lampSpots.push(V3(x, 2.72, z));
   }
   return lampSpots;

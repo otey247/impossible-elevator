@@ -7,12 +7,16 @@ import {
   P, AF, SD, AB, AI, HC, ZC, HW, HH, Z1, HZ0, HZ1, HZM, STAIR, LEVELS, T30, PW, ARCH, GLOBE_PHI,
   sideM, Batch, buildGalleryLevel, buildHallLevel, realBalusters, levelMatrices,
 } from './library/build.js';
-import { createLampLighting, voidDome, shaftGLSL, SHAFT_LIGHT, FOG_COLOR, FOG_DENSITY } from './library/lamps.js';
+import { createLampLighting, voidDome, shaftGLSL, swayed, aged, SWAY_GLSL, SHAFT_LIGHT, FOG_COLOR, FOG_DENSITY } from './library/lamps.js';
 import { layoutBooks, shelvedBooks, buildFlock, buildDust, buildHalos } from './library/books.js';
-import { buildGateWall, buildClock, buildReadingTable, buildLadder, buildRope, doorwayGlow, doorBeam } from './library/props.js';
+import { buildGateWall, buildClock, buildReadingTable, buildLadder, buildRope, buildSlips, doorwayGlow, doorBeam } from './library/props.js';
+import { buildWhale } from './library/whale.js';
+import { T } from './library/swim.js';
+import { Moment, ease } from '../core/moment.js';
 import { LightGrid, captureEnvironment } from '../core/gi.js';
 import { loadBytes } from '../core/assets.js';
 import lightUrl from '../assets/library/light.bin?url';
+import whaleUrl from '../assets/library/whale.bin?url';
 import { setupLibraryAudio } from './library/sound.js';
 
 export const meta = { id: '21', label: '21', level: 21, name: 'The Infinite Library', subtitle: 'Every book. Every floor.', voice: '21' };
@@ -26,7 +30,7 @@ const GRID = {
   from: [0, 1.9, ZC], room: [[-7.6, 0, ZC - 7.5], [7.6, HC, ZC + 7.5]],
 };
 
-export const load = async () => ({ light: await loadBytes(lightUrl) });
+export const load = async () => { const [light, whale] = await Promise.all([loadBytes(lightUrl), loadBytes(whaleUrl)]); return { light, whale }; };
 
 export function create(ctx) {
   const TM = [performance.now()];
@@ -73,12 +77,12 @@ export function create(ctx) {
   TM.push(performance.now());
   const bw = TX.bookWallTextures();
   TM.push(performance.now());
-  const std = (o, key) => lamp.patch(new THREE.MeshStandardMaterial(o), null, key);
+  const std = (o, key, age) => lamp.patch(new THREE.MeshStandardMaterial(o), age ? aged(age) : null, age ?? key);
   const M = {};
-  M.walnut = std({ map: wal.map, normalMap: wal.normalMap, normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.42 });
+  M.walnut = std({ map: wal.map, normalMap: wal.normalMap, normalScale: new THREE.Vector2(0.5, 0.5), roughness: 0.42 }, null, 'wood');
   M.dark = std({ color: new THREE.Color(0.035, 0.018, 0.01), roughness: 0.55 });
-  M.parquet = std({ map: pq.map, normalMap: pq.normalMap, normalScale: new THREE.Vector2(0.4, 0.4), roughness: 0.3 });
-  M.rug = std({ map: TX.rugTexture(), roughness: 0.95 });
+  M.parquet = std({ map: pq.map, normalMap: pq.normalMap, normalScale: new THREE.Vector2(0.4, 0.4), roughness: 0.3 }, null, 'floor');
+  M.rug = std({ map: TX.rugTexture(), roughness: 0.95 }, null, 'rug');
   M.frieze = std({ map: TX.friezeTexture(wal.canvas), roughness: 0.42 });
   M.coffer = std({ map: TX.cofferTexture(wal.canvas), roughness: 0.6 });
   M.wall = std({ map: TX.wallTexture(), roughness: 0.9 });
@@ -88,6 +92,7 @@ export function create(ctx) {
   M.bookwall = std({ map: bw.map, normalMap: bw.normalMap, normalScale: new THREE.Vector2(0.8, 0.8), roughness: 0.62 });
   M.baluster = std({ color: new THREE.Color(0.12, 0.062, 0.032), alphaMap: TX.balusterTexture(), alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.5 }, 'd');
   M.brass = std({ color: new THREE.Color(0.8, 0.55, 0.24), metalness: 1, roughness: 0.3 });
+  M.rod = std({ color: new THREE.Color(0.8, 0.55, 0.24), metalness: 1, roughness: 0.3 }, 's');
   M.globe = std({ color: 0x000000, emissive: new THREE.Color(1.0, 0.6, 0.28), emissiveIntensity: 2.6, roughness: 0.35 }, 'g');
   M.shade = std({ color: new THREE.Color(0.6, 0.45, 0.3), emissive: new THREE.Color(1.0, 0.62, 0.3), emissiveIntensity: 0.9, roughness: 0.4, side: THREE.DoubleSide }, 'd');
   M.bulb = lamp.patchFogOnly(new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 1.7, 0.85) }));
@@ -109,6 +114,10 @@ export function create(ctx) {
       s.fragmentShader = s.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
         totalEmissiveRadiance *= mix(0.45, 1.25, pow(saturate(dot(normalize(normal), normalize(vViewPosition))), 0.8));`);
     };
+  }
+  for (const m of [M.globe, M.rod]) { // they hang, so they can swing
+    const prev = m.onBeforeCompile;
+    m.onBeforeCompile = (s, r) => { prev(s, r); s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\n${SWAY_GLSL}`).replace('#include <begin_vertex>', '#include <begin_vertex>\n\ttransformed += sway(transformed);'); };
   }
   TM.push(performance.now());
 
@@ -157,13 +166,22 @@ export function create(ctx) {
     }
   }
   const layout = layoutBooks(runs, atlas, 11);
-  const books = shelvedBooks(layout, atlas, lamp);
+  const { mesh: books, uniforms: shelf } = shelvedBooks(layout, atlas, lamp);
   root.add(books);
+  const whale = buildWhale({
+    bytes: ctx.assets.whale, layout, books, atlas, lamp, quality: ctx.quality,
+    eyeMats: { // the lamps on the reading tables, borrowed
+      glass: new THREE.MeshStandardMaterial({ color: new THREE.Color(0.008, 0.045, 0.022), emissive: new THREE.Color(0.03, 0.30, 0.12), emissiveIntensity: 0.03, roughness: 0.12, side: THREE.DoubleSide }),
+      brass: new THREE.MeshStandardMaterial({ color: new THREE.Color(0.8, 0.55, 0.24), metalness: 1, roughness: 0.3 }),
+      globe: new THREE.MeshStandardMaterial({ color: new THREE.Color(0.5, 0.35, 0.2), emissive: new THREE.Color(1.0, 0.6, 0.28), emissiveIntensity: 1.7, roughness: 0.12 }),
+    },
+  });
+  root.add(...whale.meshes, buildSlips(runs, layout, whale.stays, lamp));
   TM.push(performance.now());
 
   /* ---------------- the flock, dust and lamp haze ---------------- */
   const fog = { color: FOG_COLOR, density: FOG_DENSITY };
-  const flock = buildFlock({ center: V3(0, 0, ZC), count: 170, lampsLocal: G0L, lampColor: lampC.clone().multiplyScalar(24), skyColor: SHAFT_LIGHT.clone().multiplyScalar(8), pitch: P, fog });
+  const flock = buildFlock({ center: V3(0, 0, ZC), count: 170, lampsLocal: G0L, lampColor: lampC.clone().multiplyScalar(18), skyColor: SHAFT_LIGHT.clone().multiplyScalar(4.2), pitch: P, fog });
   root.add(flock.mesh);
   const dust = buildDust({ box: new THREE.Box3(V3(-6.5, -0.5, ZC - 6.8), V3(6.5, 8.0, ZC + 6.6)), lamps: [...G0L, ...sconces], lampColor: lampC.clone().multiplyScalar(30), skyColor: SHAFT_LIGHT.clone().multiplyScalar(4), shaft: V3(0, SHAFT.radius, ZC), pitch: P, fog });
   root.add(dust.points);
@@ -173,7 +191,7 @@ export function create(ctx) {
     haloPts.push(new THREE.Vector4(hallLamp.x, hallLamp.y + k * P, hallLamp.z, 0.45));
   }
   for (const p of sconces) haloPts.push(new THREE.Vector4(p.x, p.y, p.z, 0.32));
-  const halos = buildHalos(haloPts, { size: 0.85, color: new THREE.Color(0.15, 0.09, 0.04), fog });
+  const halos = buildHalos(haloPts, { size: 0.85, color: new THREE.Color(0.15, 0.09, 0.04), fog, sway: lamp.uniforms.uSway });
   root.add(halos);
   root.add(voidDome());
   TM.push(performance.now());
@@ -216,7 +234,7 @@ export function create(ctx) {
   world.gi = {
     spec: GRID,
     prepare() {
-      for (const o of [halos, dust.points, flock.mesh, glow, beam]) o.visible = false;
+      for (const o of [halos, dust.points, flock.mesh, glow, beam, ...whale.meshes]) o.visible = false;
       // five storeys are as many as a probe can see
       const m = new THREE.Matrix4(), at = new THREE.Vector3();
       root.traverse((o) => {
@@ -227,7 +245,7 @@ export function create(ctx) {
       });
     },
   };
-  world.scene.environment = captureEnvironment(ctx.renderer, ctx.pmrem, world.scene, GRID.from, { hide: [halos, dust.points, flock.mesh, glow, beam] });
+  world.scene.environment = captureEnvironment(ctx.renderer, ctx.pmrem, world.scene, GRID.from, { hide: [halos, dust.points, flock.mesh, glow, beam, ...whale.meshes] });
   world.volume = {
     far: 42, steps: 28,
     uniforms: {
@@ -278,8 +296,36 @@ export function create(ctx) {
     world.addCircle(lp.x, lp.z, 0.35);
   }
 
+  /* ---------------- the moment: the flock becomes a whale ---------------- */
+  const stage = { t: -1, calm: false }, cues = [[0.3, 'stir'], [3.4, 'rise'], [10.6, 'gather'], [16.5, 'song'], [22.5, 'pass'], [29.5, 'answer'], [T.blow - 0.1, 'blow'], [42.0, 'fluke'], [46.2, 'rivers'], [50.5, 'home']];
+  let cue = 0;
+  world.moment = new Moment(world, {
+    after: 8, length: T.end, again: 90,
+    begin() { cue = -1; },
+    play(t, _, { calm }) {
+      if (cue < 0) { cue = 0; while (cue < cues.length && cues[cue][0] < t - 0.5) cue++; }
+      if (cue < cues.length && t >= cues[cue][0]) world.userData?.cues?.[cues[cue++][1]]?.();
+      stage.t = t; stage.calm = calm;
+    },
+    end() { stage.t = -1; },
+  });
+  const hung = [...G0L, ...G1L].map((v) => v.clone()), side = V3(0, 0, 0);
+  const disturb = (t) => {
+    // the globes swing when the books begin to stir, and again when something large goes past them
+    const amp = t < 0 ? 0 : (0.13 * ease(0.6, 3, t) * (1 - ease(4, 14, t)) + 0.17 * ease(17, 21, t) * (1 - ease(27, 44, t))) * (stage.calm ? 0.4 : 1);
+    lamp.uniforms.uSway.value.set(amp, Math.max(0, t));
+    hung.forEach((p, i) => {
+      const far = i > 3, s = far ? -1 : 1, z = far ? Z1 : ZC, g = far ? G1L[i - 4] : G0L[i];
+      swayed(side.set(p.x * s, p.y, (p.z - z) * s), amp, Math.max(0, t), g); g.set(g.x * s, g.y, g.z * s + z); lamp.uniforms.uLP.value[i].copy(g);
+    });
+    shelf.uT.value = t; shelf.uStir.value = t < 0 ? 0 : (ease(0.4, 3, t) * (1 - ease(9, 13, t)) + 0.5 * ease(22, 24, t) * (1 - ease(26, 29, t))) * (stage.calm ? 0.5 : 1);
+    flock.uniforms.uAway.value = 17 * ease(2.5, 10.5, t) * (1 - ease(45, 54.5, t));
+    whale.pose(t, stage.calm);
+  };
+
   /* ---------------- animation ---------------- */
   world.onUpdate((dt, t) => {
+    disturb(stage.t);
     flock.uniforms.uTime.value = t;
     world.volume.uniforms.uTime.value = t;
     dust.uniforms.uTime.value = t;
@@ -304,6 +350,7 @@ export function create(ctx) {
       whisperSpots: [V3(0, -18, ZC), V3(0, -9, ZC + 2), V3(0, 20, ZC - 2), V3(0, 1.5, Z1)],
       door: V3(doorX, 1.3, HZM),
       flockAt: flock.centreAt,
+      whaleAt: (out) => whale.along(0.12, out),
     }),
   });
 

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mulberry32 } from '../../core/noise.js';
 import { clipShader } from '../common.js';
 import { AF, SD, BOARDS, ROWS, ROWH } from './build.js';
-import { FOG_TINT_GLSL as FOG_TINT } from './lamps.js';
+import { FOG_TINT_GLSL as FOG_TINT, SWAY_GLSL } from './lamps.js';
 
 /* ------------------------------------------------------------------ */
 /* shelved books: one InstancedMesh, spines from the atlas             */
@@ -47,13 +47,13 @@ function bookGeometry() {
  */
 export function layoutBooks(runs, atlas, seed = 5) {
   const rnd = mulberry32(seed);
-  const mats = [], data = [];
+  const mats = [], data = [], flat = [];
   const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), S = new THREE.Vector3(), T = new THREE.Vector3(), E = new THREE.Euler();
   const cells = atlas.cols * atlas.rows;
   const push = (run, x, y, z, t, h, d, rz, ry, cell, tint) => {
     E.set(0, ry, rz); Q.setFromEuler(E); S.set(t, h, d); T.set(x, y, z);
     M.compose(T, Q, S).premultiply(run.m);
-    mats.push(M.clone());
+    mats.push(M.clone()); flat.push(rz !== 0);
     const L = atlas.designs[cell].L;
     data.push(cell, L[0] * tint, L[1] * tint, L[2] * tint);
   };
@@ -70,7 +70,16 @@ export function layoutBooks(runs, atlas, seed = 5) {
         // shelves at the very top hold some flat stacks and are sparser
         while (x < xe - 0.02) {
           const p = rnd();
-          if (series <= 0 && p < 0.025) { x += 0.04 + rnd() * 0.1; continue; } // gap
+          if (series <= 0 && p < 0.04 && xe - x > 0.4) { // a gap: whoever stands behind it has slumped into it
+            const gap = 0.05 + rnd() * 0.12, n = 1 + Math.floor(rnd() * 3), h0 = Math.min(clear - 0.03, sizeH * (0.9 + rnd() * 0.15)), a = x > xs + 0.03 ? Math.asin(Math.min(0.5, gap / h0)) : 0, c = Math.cos(a), sn = Math.sin(a);
+            x += a ? h0 * sn : gap;
+            for (let q = 0; q < n; q++) {
+              const t = 0.02 + rnd() * 0.035, h = h0 * (q ? 0.93 + rnd() * 0.07 : 1), d = Math.min(SD - 0.03, h * 0.66);
+              push(run, x + t / 2 * c - h / 2 * sn, y0 + t / 2 * sn + h / 2 * c, AF + 0.012 + d / 2, t, h, d, a, (rnd() - 0.5) * 0.03, Math.floor(rnd() * cells), 0.8 + rnd() * 0.4);
+              x += t / c + 0.001;
+            }
+            continue;
+          }
           if (series <= 0 && p < 0.07 && xe - x > 0.3) {
             // a stack of books lying flat
             const n = 2 + Math.floor(rnd() * 4);
@@ -114,60 +123,95 @@ export function layoutBooks(runs, atlas, seed = 5) {
       }
     }
   }
-  return { mats, data: new Float32Array(data) };
+  return { mats, flat, data: new Float32Array(data) };
 }
 
+/**
+ * What a book looks like, on the shelf or in the air. vFace: 0 spine, 1 cover, 2 top seen on the shelf, 3 page, 4 loose leaf, 5 fore-edge, 6 head and tail.
+ * vDim: thickness, height, width in metres. Leather is scuffed along its edges, paper has yellowed from the outside in.
+ */
+export const BOOK_SKIN = /* glsl */`
+  uniform sampler2D uAtlas, uGold;
+  varying float vFace; varying vec4 vBook; varying vec2 vBUv; varying vec3 vDim;
+  float bh21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+  float bn21(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(bh21(i), bh21(i + vec2(1, 0)), f.x), mix(bh21(i + vec2(0, 1)), bh21(i + vec2(1, 1)), f.x), f.y); }
+  float rule(float d, float at, float w) { return smoothstep(w, w * 0.4, abs(d - at)) * min(1.0, w * 1.6 / max(fwidth(d), 1e-6)); }
+  void bookSkin(inout vec3 colour, inout float gold, inout float rough, bool front) {
+    vec3 leather = vBook.yzw; float own = fract(dot(vBook, vec4(0.137, 7.31, 3.17, 5.71)) + vDim.x * 91.0 + vDim.y * 17.0); // every copy has had its own life
+    if (vFace < 0.5) {
+      float cell = vBook.x, col = mod(cell, 16.0), row = floor(cell / 16.0 + 0.001);
+      vec2 at = vec2((col + clamp(vBUv.x, 0.03, 0.97)) / 16.0, (3.0 - row + clamp(vBUv.y, 0.004, 0.996)) / 4.0);
+      gold = texture2D(uGold, at).r; vec3 a = texture2D(uAtlas, at).rgb;
+      vec2 m = vBUv * vDim.xy; float end = min(m.y, vDim.y - m.y), rub = smoothstep(0.35, 0.85, bn21(m * vec2(90.0, 60.0) + own * 40.0) * 0.6 + bn21(m * 340.0) * 0.4 + 0.45 * smoothstep(0.022, 0.0, end) - 0.32 + 0.22 * own);
+      a = mix(a, a * 0.62 + vec3(0.11, 0.075, 0.045), rub * 0.75); gold *= 1.0 - rub * (0.55 + 0.4 * own); // rubbed at head and tail, the gilding half gone on the oldest
+      a = mix(a, vec3(dot(a, vec3(0.35, 0.5, 0.15))) * vec3(1.12, 1.0, 0.78), 0.32 * own * own); // faded where the light reaches it
+      colour = a * (1.0 + gold * 0.6);
+      rough = mix(dot(leather, vec3(0.3, 0.5, 0.2)) > 0.5 ? 0.75 : 0.5, 0.8, rub);
+    } else if (vFace < 1.5) {
+      vec2 m = vBUv * vec2(vDim.z, vDim.y); float grain = bn21(m * 260.0) * 0.5 + bn21(m * 40.0) * 0.5, rim = min(min(m.x, vDim.z - m.x), min(m.y, vDim.y - m.y));
+      if (front) {
+        float scuff = smoothstep(0.55, 0.9, bn21(m * 55.0 + own * 30.0) * 0.7 + 0.55 * smoothstep(0.012, 0.0, rim));
+        colour = mix(leather * (0.72 + 0.42 * grain), leather * 0.5 + vec3(0.12, 0.08, 0.05), scuff * 0.7);
+        gold = (rule(rim, 0.0125, 0.0014) + rule(rim, 0.0185, 0.0008)) * step(own, 0.72); vec2 q = abs(m - 0.5 * vec2(vDim.z, vDim.y));
+        gold = min(1.0, gold + rule(q.x + q.y * 0.62, 0.030, 0.0016) * step(own, 0.4)) * (1.0 - scuff) * step(leather.r, 0.42) * (0.55 + 0.45 * grain);
+        colour = mix(colour, vec3(0.78, 0.52, 0.2), gold); rough = mix(0.46 + 0.16 * grain, 0.78, scuff);
+      } else { // marbled endpaper inside leather turn-ins
+        vec2 q = vBUv * vec2(5.0, 7.0); float vein = sin(q.x * 3.0 + own * 9.0 + sin(q.y * 2.3 + sin(q.x * 1.7 + own * 5.0) * 2.0) * 2.5);
+        colour = mix(leather * 0.8 + 0.02, fract(leather.gbr * 7.3 + 0.2) * vec3(0.22, 0.18, 0.24) + 0.03, smoothstep(-0.5, 0.5, vein)); colour = mix(colour, vec3(0.40, 0.33, 0.21), 0.35 + 0.35 * smoothstep(0.8, 0.97, abs(vein)));
+        colour = mix(leather * 0.7, colour, smoothstep(0.010, 0.014, rim)); rough = 0.8;
+      }
+    } else if (vFace < 2.5) {
+      float bx = 0.0035 / vDim.x, bz = 0.006 / vDim.z;
+      float cover = max(step(vBUv.x, bx) + step(1.0 - bx, vBUv.x), step(vBUv.y, bz));
+      float lines = 0.86 + 0.14 * sin(vBUv.x * vDim.x * 3000.0 + bn21(vBUv * 30.0) * 3.0);
+      vec3 page = vec3(0.5, 0.42, 0.29) * lines * (0.8 + 0.2 * bn21(vBUv * vec2(vDim.x, vDim.z) * 90.0));
+      page = mix(page, vec3(0.3, 0.27, 0.23), 0.35 + 0.3 * own); // dust
+      colour = mix(page * mix(1.0, 0.5, vBUv.y), leather, cover); rough = 0.85;
+    } else if (vFace < 4.5) {
+      // a page of print: paragraphs, an initial, foxing; the outer margin browned by thumbs
+      vec2 m = vBUv; float lines = 24.0 + floor(own * 14.0), row = floor(m.y * lines), end = 0.52 + 0.38 * step(0.18, bh21(vec2(row, own * 91.0 + vFace))), text = step(0.3, fract(m.y * lines)) * step(0.13, m.x) * step(m.x, end) * step(0.09, m.y) * step(m.y, 0.91);
+      float words = step(0.22, bn21(vec2(m.x * 44.0, row * 3.7 + own * 50.0))), detail = 1.0 - smoothstep(0.25, 0.9, fwidth(m.y * lines)); text = mix(text * 0.55 * step(m.x, end), text * words, detail);
+      colour = mix(vec3(0.56, 0.485, 0.35), vec3(0.45, 0.35, 0.21), own * 0.8) * (0.90 + 0.14 * bn21(m * 7.0 + own * 20.0)); colour *= 1.0 - 0.40 * text;
+      colour = mix(colour, vec3(0.30, 0.19, 0.09), 0.5 * smoothstep(0.10, 0.0, min(min(1.0 - m.x, m.y), 1.0 - m.y)) * (0.3 + 0.7 * bn21(m * 19.0)) + 0.35 * smoothstep(0.82, 0.92, bn21(m * 26.0 + own * 70.0)));
+      colour *= 0.55 + 0.45 * smoothstep(0.0, 0.14, m.x); rough = 0.88;
+    } else {
+      float t = vBUv.x * vDim.x * 0.5; colour = vec3(0.47, 0.385, 0.25) * (0.72 + 0.28 * bn21(vec2(t * 2600.0, vBUv.y * 9.0))) * mix(1.0, 0.72, bn21(vBUv * vec2(3.0, 11.0) + own * 30.0));
+      if (own > 0.72 && vFace < 5.5) { colour = mix(colour, vec3(0.62, 0.40, 0.14), 0.7); gold = 0.45; } // gilt edges
+      rough = 0.8;
+    }
+  }`;
+
+/** uT: seconds into the moment in which books leave their shelves (-1: they stay), uStir: how much they tremble before it. */
 export function shelvedBooks(layout, atlas, lamp) {
-  const geo = bookGeometry();
-  const n = layout.mats.length;
+  const geo = bookGeometry(), n = layout.mats.length, stir = { uT: { value: -1 }, uStir: { value: 0 } };
   geo.setAttribute('aBook', new THREE.InstancedBufferAttribute(layout.data, 4));
   const mat = new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0 });
-  const U = { uAtlas: { value: atlas.map }, uGold: { value: atlas.mask } };
+  const U = { uAtlas: { value: atlas.map }, uGold: { value: atlas.mask }, ...stir };
   lamp.patch(mat, (s) => {
     Object.assign(s.uniforms, U);
     s.vertexShader = s.vertexShader
       .replace('#include <common>', `#include <common>
-        attribute float aFace; attribute vec4 aBook;
+        attribute float aFace; attribute vec4 aBook; attribute vec2 aAway; uniform float uT, uStir;
         varying float vFace; varying vec4 vBook; varying vec2 vBUv; varying vec3 vDim;`)
       .replace('#include <uv_vertex>', `#include <uv_vertex>
         vFace = aFace; vBook = aBook; vBUv = uv;
-        vDim = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));`);
+        vDim = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        if (uT >= 0.0) { // some edge out and are gone; the rest shiver
+          float id = float(gl_InstanceID), deep = length(instanceMatrix[2].xyz), who = fract(id * 0.61803);
+          transformed.z -= (0.075 * smoothstep(aAway.x - 2.6, aAway.x - 0.4, uT) * step(uT, aAway.x) + uStir * 0.011 * who * (0.6 + 0.4 * sin(uT * (17.0 + 9.0 * who) + id))) / deep;
+          transformed.x += uStir * 0.022 * sin(uT * (23.0 + 7.0 * who) + id * 2.1) * (transformed.y + 0.5);
+          if (uT > aAway.x && uT < aAway.y) transformed *= 0.0;
+        }`);
     s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', `#include <common>
-        uniform sampler2D uAtlas, uGold;
-        varying float vFace; varying vec4 vBook; varying vec2 vBUv; varying vec3 vDim;
-        float bh21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-        float bn21(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-          return mix(mix(bh21(i), bh21(i + vec2(1, 0)), f.x), mix(bh21(i + vec2(0, 1)), bh21(i + vec2(1, 1)), f.x), f.y); }`)
+      .replace('#include <common>', `#include <common>\n${BOOK_SKIN}`)
       .replace('#include <map_fragment>', `
         float goldM = 0.0, bRough = 0.62;
-        {
-          vec3 leather = vBook.yzw;
-          float lum = dot(leather, vec3(0.3, 0.5, 0.2));
-          if (vFace < 0.5) {
-            float cell = vBook.x;
-            float col = mod(cell, 16.0), row = floor(cell / 16.0 + 0.001);
-            vec2 auv = vec2((col + clamp(vBUv.x, 0.03, 0.97)) / 16.0, (3.0 - row + clamp(vBUv.y, 0.004, 0.996)) / 4.0);
-            vec3 a = texture2D(uAtlas, auv).rgb;
-            goldM = texture2D(uGold, auv).r;
-            diffuseColor.rgb = a * (1.0 + goldM * 0.6);
-            bRough = lum > 0.5 ? 0.75 : 0.5;
-          } else if (vFace < 1.5) {
-            float g = bn21(vBUv * vec2(vDim.z, vDim.y) * 260.0) * 0.5 + bn21(vBUv * vec2(vDim.z, vDim.y) * 40.0) * 0.5;
-            float edge = smoothstep(0.004, 0.0, vBUv.y * vDim.y) + smoothstep(vDim.y - 0.004, vDim.y, vBUv.y * vDim.y);
-            diffuseColor.rgb = leather * (0.8 + 0.3 * g) * mix(1.0, 0.35, smoothstep(0.08, 0.9, vBUv.x)) * (1.0 + edge * 0.5);
-          } else {
-            float bx = 0.0035 / vDim.x, bz = 0.006 / vDim.z;
-            float cover = max(step(vBUv.x, bx) + step(1.0 - bx, vBUv.x), step(vBUv.y, bz));
-            float lines = 0.86 + 0.14 * sin(vBUv.x * vDim.x * 3000.0 + bn21(vBUv * 30.0) * 3.0);
-            vec3 page = vec3(0.5, 0.42, 0.29) * lines * (0.8 + 0.2 * bn21(vBUv * vec2(vDim.x, vDim.z) * 90.0));
-            page = mix(page, vec3(0.3, 0.27, 0.23), 0.35); // dust
-            diffuseColor.rgb = mix(page * mix(1.0, 0.5, vBUv.y), leather, cover);
-          }
-          // shelf occlusion: darker just under the board above, and deep inside the gaps
-          float rowF = fract((vLW.y - 0.12) / ${ROWH.toFixed(5)});
-          diffuseColor.rgb *= mix(1.0, 0.45, smoothstep(0.62, 0.98, rowF));
-        }`)
+        bookSkin(diffuseColor.rgb, goldM, bRough, true);
+        if (vFace > 0.5 && vFace < 1.5) diffuseColor.rgb *= mix(1.0, 0.35, smoothstep(0.08, 0.9, vBUv.x)); // light does not reach far between two books
+        // shelf occlusion: darker just under the board above, and deep inside the gaps
+        diffuseColor.rgb *= mix(1.0, 0.45, smoothstep(0.62, 0.98, fract((vLW.y - 0.12) / ${ROWH.toFixed(5)})));`)
       .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
         metalnessFactor = goldM * 0.85; roughnessFactor = mix(bRough, 0.26, goldM);`);
   }, 'books');
@@ -176,7 +220,7 @@ export function shelvedBooks(layout, atlas, lamp) {
   mesh.instanceMatrix.needsUpdate = true;
   mesh.computeBoundingSphere();
   mesh.name = 'books';
-  return mesh;
+  return { mesh, uniforms: stir };
 }
 
 /* ------------------------------------------------------------------ */
@@ -203,7 +247,7 @@ export function buildFlock({ center, count = 120, seed = 77, lampsLocal, lampCol
   geo.setIndex(idx);
   const rnd = mulberry32(seed);
   const I1 = new Float32Array(count * 4), I2 = new Float32Array(count * 4), I3 = new Float32Array(count * 4);
-  const leathers = [[0.36, 0.06, 0.05], [0.05, 0.17, 0.1], [0.06, 0.08, 0.17], [0.45, 0.28, 0.13], [0.3, 0.05, 0.04], [0.72, 0.62, 0.44], [0.08, 0.2, 0.13], [0.5, 0.36, 0.1]];
+  const leathers = [[0.20, 0.04, 0.032], [0.035, 0.10, 0.062], [0.04, 0.052, 0.11], [0.27, 0.17, 0.09], [0.15, 0.03, 0.026], [0.42, 0.34, 0.23], [0.12, 0.075, 0.045], [0.26, 0.18, 0.075]];
   for (let i = 0; i < count; i++) {
     const stream = i >= count * 0.62 ? 1 : 0;
     const g = () => (rnd() + rnd() + rnd() - 1.5) / 1.5;
@@ -218,7 +262,7 @@ export function buildFlock({ center, count = 120, seed = 77, lampsLocal, lampCol
   geo.setAttribute('aI3', new THREE.InstancedBufferAttribute(I3, 4));
   geo.instanceCount = count;
   const U = {
-    uTime: { value: 0 }, uC: { value: center.clone() },
+    uTime: { value: 0 }, uAway: { value: 0 }, uC: { value: center.clone() },
     uLamp: { value: lampsLocal.map((v) => v.clone()) }, uLampC: { value: lampColor.clone() }, uSky: { value: skyColor }, uPitch: { value: pitch },
     uFogC: { value: fog.color }, uFogD: { value: fog.density },
   };
@@ -227,18 +271,18 @@ export function buildFlock({ center, count = 120, seed = 77, lampsLocal, lampCol
     vertexShader: /* glsl */`
       attribute vec4 aP; attribute float aL;
       attribute vec4 aI1, aI2, aI3;
-      uniform float uTime; uniform vec3 uC;
+      uniform float uTime, uAway; uniform vec3 uC;
       varying vec3 vN, vW, vCol; varying vec2 vUv; varying float vPart, vFog, vSide;
       vec3 flockPos(float t) {
         if (aI3.z < 0.5) {
           float A = 0.36 * t + aI1.x + 0.22 * sin(0.47 * t + aI3.w * 6.28);
           float yc = 2.9 + 2.3 * sin(0.061 * t) + 0.8 * sin(0.17 * t + 1.0);
           float r = aI1.z + 0.25 * sin(0.33 * t + aI3.w * 9.0);
-          return uC + vec3(sin(A) * r, yc + aI1.w + 0.45 * sin(0.9 * t + aI3.w * 17.0), cos(A) * r);
+          return uC + vec3(sin(A) * r, yc + uAway * (1.0 + 0.4 * aI3.w) + aI1.w + 0.45 * sin(0.9 * t + aI3.w * 17.0), cos(A) * r);
         } else {
           float A = aI1.y * t + aI1.x;
-          float y = mod(aI1.w + 0.55 * t, 96.0) - 44.0;
-          float r = aI1.z + 0.3 * sin(0.4 * t + aI3.w * 11.0);
+          float y = mod(aI1.w + 0.55 * t + uAway, 96.0) - 44.0;
+          float r = mix(aI1.z, 2.95, min(1.0, uAway * 0.2)) + 0.3 * sin(0.4 * t + aI3.w * 11.0);
           return uC + vec3(sin(A) * r, y, cos(A) * r);
         }
       }
@@ -306,11 +350,11 @@ export function buildFlock({ center, count = 120, seed = 77, lampsLocal, lampCol
         bool outer = vPart > 1.5 || (vPart < 0.5 && front > 0.0);
         vec3 alb; float gold = 0.0;
         if (outer) {
-          alb = vCol;
+          alb = vCol * (0.7 + 0.5 * h21(floor(vUv * vec2(90.0, 130.0)))) ; float rim = min(min(1.0 - vUv.x, vUv.y), 1.0 - vUv.y), rub = smoothstep(0.05, 0.0, rim) * step(0.4, h21(floor(vUv * vec2(24.0, 34.0)) + vCol.rg * 90.0)); alb = mix(alb, alb * 0.5 + vec3(0.10, 0.07, 0.045), rub * 0.8);
           float fx = abs(vUv.x - 0.5), fz = abs(vUv.y - 0.5);
           if (vPart < 0.5) {
             float frame = step(abs(vUv.x - 0.86), 0.012) + step(abs(vUv.x - 0.14), 0.012) * step(fz, 0.4) + step(abs(fz - 0.4), 0.008) * step(abs(vUv.x - 0.5), 0.36);
-            gold = clamp(frame, 0.0, 1.0) * (vCol.r > 0.6 ? 0.0 : 1.0);
+            gold = clamp(frame, 0.0, 1.0) * (vCol.r > 0.4 ? 0.0 : 0.75) * (1.0 - rub);
           }
           alb = mix(alb, vec3(0.78, 0.52, 0.2), gold);
         } else if (vPart < 0.5) {
@@ -324,7 +368,8 @@ export function buildFlock({ center, count = 120, seed = 77, lampsLocal, lampCol
           alb = mix(marb, vCol * 0.8, clamp(turn, 0.0, 1.0));
         } else {
           float line = step(0.5, fract(vUv.y * 46.0)) * step(0.1, vUv.x) * step(vUv.x, 0.88) * step(0.08, vUv.y) * step(vUv.y, 0.92) * step(0.25, h21(floor(vec2(vUv.x * 14.0, vUv.y * 46.0))));
-          alb = vec3(0.58, 0.5, 0.35) * (1.0 - 0.4 * line);
+          float age = fract(dot(vCol, vec3(31.7, 57.3, 91.1))), brown = smoothstep(0.10, 0.0, min(min(1.0 - vUv.x, vUv.y), 1.0 - vUv.y));
+          alb = mix(vec3(0.50, 0.425, 0.30), vec3(0.40, 0.305, 0.18), age) * (1.0 - 0.4 * line) * (1.0 - 0.35 * brown) * (0.62 + 0.38 * smoothstep(0.0, 0.2, vUv.x));
         }
         // light: the two globes of the gallery the book is passing, pale light from above, glow from the shelves
         float lvl = floor((vW.y + 0.25) / uPitch);
@@ -428,7 +473,7 @@ export function buildDust({ count = 3000, box, lamps, lampColor, skyColor, shaft
 /* ------------------------------------------------------------------ */
 /* haze halos around every lamp, up and down the shaft                 */
 /* ------------------------------------------------------------------ */
-export function buildHalos(positions, { size = 1.6, color, fog }) {
+export function buildHalos(positions, { size = 1.6, color, fog, sway }) {
   const n = positions.length;
   const geo = new THREE.InstancedBufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
@@ -438,14 +483,15 @@ export function buildHalos(positions, { size = 1.6, color, fog }) {
   geo.setAttribute('aO', new THREE.InstancedBufferAttribute(off, 4));
   geo.instanceCount = n;
   const mat = clipShader({
-    uniforms: { uSize: { value: size }, uCol: { value: color.clone() }, uFogC: { value: fog.color }, uFogD: { value: fog.density } },
+    uniforms: { uSway: sway, uSize: { value: size }, uCol: { value: color.clone() }, uFogC: { value: fog.color }, uFogD: { value: fog.density } },
     vertexShader: /* glsl */`
       attribute vec4 aO;
+      ${SWAY_GLSL}
       uniform float uSize;
       varying vec2 vQ; varying float vF, vK;
       void main(){
         vQ = position.xy;
-        vec4 c = viewMatrix * vec4(aO.xyz, 1.0);
+        vec4 c = viewMatrix * vec4(aO.xyz + swayWorld(aO.xyz), 1.0);
         float s = uSize * aO.w;
         vec4 mvPosition = c + vec4(position.xy * s, 0.0, 0.0);
         // @clip

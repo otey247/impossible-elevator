@@ -155,4 +155,65 @@ export function setupLibraryAudio(audio, bus, world, o) {
   audio.noiseLoop(cold.node, { type: 'white', filter: 'bandpass', freq: 1150, Q: 9, gain: 0.02, lfoRate: 0.13, lfoDepth: 0.6, freqLfoRate: 0.07, freqLfoDepth: 260 });
   audio.noiseLoop(cold.node, { type: 'pink', filter: 'highpass', freq: 2500, Q: 0.5, gain: 0.012, lfoRate: 0.2, lfoDepth: 0.5 });
   audio.noiseLoop(cold.node, { type: 'brown', filter: 'lowpass', freq: 220, Q: 0.7, gain: 0.04, lfoRate: 0.09, lfoDepth: 0.5 });
+
+  /* ---------- the flock becomes a whale ---------- */
+  // heard from where its head is, and through a hall that goes on for ever in both directions; both exist only while it is there
+  let hall = null, from = null;
+  const at = new THREE.Vector3();
+  world.onUpdate(() => { if (hall) hall.body.pos.copy(o.whaleAt(at)); });
+  const enter = () => {
+    if (hall) return;
+    from ??= { body: audio.spatial(world, o.whaleAt(at).clone(), { refDistance: 4, rolloff: 0.6, gain: 1 }), deep: audio.spatial(world, o.whisperSpots[0], { refDistance: 9, rolloff: 0.4, gain: 1 }) };
+    const { body, deep } = from, room = ctx.createConvolver(), wet = ctx.createGain(), dry = ctx.createGain(), out = audio.bed(world, 1);
+    room.buffer = audio.impulse(7, 2.2, 1500); wet.gain.value = 0.8; dry.gain.value = 1; dry.connect(body.node); dry.connect(room); room.connect(wet).connect(out);
+    hall = { in: dry, body, deep, room, out };
+  };
+  /** A great many wings: noise that beats. */
+  const wings = (time, dur, gain, freq, attack, rate = 9) => {
+    for (const [f, k, r] of [[freq, 1, rate], [freq * 1.9, 0.5, rate * 1.31], [freq * 0.45, 0.8, rate * 0.7]]) {
+      const src = ctx.createBufferSource(), bp = ctx.createBiquadFilter(), g = ctx.createGain(), beat = ctx.createGain(), lfo = ctx.createOscillator(), depth = ctx.createGain();
+      src.buffer = audio.noise('pink', 5); src.loop = true; bp.type = 'bandpass'; bp.frequency.value = f; bp.Q.value = 0.7; lfo.frequency.value = r; depth.gain.value = 0.42; beat.gain.value = 0.58;
+      lfo.connect(depth).connect(beat.gain); g.gain.setValueAtTime(0, time); g.gain.linearRampToValueAtTime(gain * k, time + attack); g.gain.setTargetAtTime(0, time + dur * 0.68, dur * 0.11);
+      src.connect(bp).connect(beat).connect(g).connect(hall.in); src.start(time, Math.random() * 3); src.stop(time + dur + 0.3); lfo.start(time); lfo.stop(time + dur + 0.3);
+    }
+  };
+  /** One call: a voice as long as a room, gliding between notes. pitch: [second, hertz] pairs. */
+  const call = (dest, time, pitch, gain) => {
+    const dur = pitch[pitch.length - 1][0], g = ctx.createGain(), vowel = ctx.createBiquadFilter(), throat = ctx.createBiquadFilter();
+    vowel.type = 'bandpass'; vowel.Q.value = 1.6; vowel.frequency.setValueAtTime(260, time); vowel.frequency.linearRampToValueAtTime(720, time + dur * 0.55); vowel.frequency.linearRampToValueAtTime(300, time + dur);
+    throat.type = 'lowpass'; throat.frequency.value = 420;
+    for (const [k, type, a] of [[1, 'sawtooth', 0.55], [1.004, 'sawtooth', 0.4], [0.5, 'sine', 0.9], [2.01, 'triangle', 0.25]]) {
+      const osc = ctx.createOscillator(), v = ctx.createGain(); osc.type = type; v.gain.value = a; osc.frequency.setValueAtTime(pitch[0][1] * k, time);
+      for (const [s, f] of pitch.slice(1)) osc.frequency.exponentialRampToValueAtTime(f * k, time + s);
+      osc.connect(v); v.connect(vowel); v.connect(throat); osc.start(time); osc.stop(time + dur + 0.2);
+    }
+    vowel.connect(g); throat.connect(g); g.connect(dest);
+    g.gain.setValueAtTime(0, time); g.gain.linearRampToValueAtTime(gain, time + dur * 0.22); g.gain.setValueAtTime(gain, time + dur * 0.6); g.gain.linearRampToValueAtTime(0, time + dur);
+  };
+  const knock = (time, gain) => { const s = creakSrcs[Math.floor(Math.random() * creakSrcs.length)].node; audio.burst(s, { time, dur: R(0.04, 0.08), freq: R(240, 520), Q: 0.8, type: 'lowpass', gain, noise: 'pink' }); };
+  const cues = {
+    stir() { // the shelves are not as still as they were
+      const t = now();
+      for (let i = 0; i < 9; i++) pageTurn(pageSrcs[i % pageSrcs.length].node, t + 0.2 + i * R(0.25, 0.42), 0.5 + i * 0.08);
+      for (let i = 0; i < 46; i++) knock(t + 0.5 + 3.4 * Math.sqrt(Math.random()), R(0.03, 0.09));
+      creak(creakSrcs[0].node, t + 0.8); creak(creakSrcs[1].node, t + 1.9);
+    },
+    rise() { const t = now(); wings(t, 9.5, 0.34, 1250, 5, 10); wings(t + 1.5, 8, 0.20, 420, 5, 6); },
+    gather() { const t = now(); wings(t, 7, 0.20, 520, 1.4, 5); for (let i = 0; i < 60; i++) knock(t + 0.6 + 5 * Math.random(), R(0.02, 0.06)); audio.chirp(hall.in, { time: t + 4.6, f0: 62, f1: 34, dur: 2.2, gain: 0.30 }); },
+    song() { const t = now(); call(hall.in, t, [[0, 74], [1.1, 116], [2.6, 98], [3.6, 65]], 0.34); call(hall.in, t + 4.0, [[0, 131], [0.9, 196], [1.5, 185], [2.5, 98]], 0.20); },
+    pass() { const t = now(); wings(t, 7, 0.13, 330, 2.5, 1.3); call(hall.in, t + 1.6, [[0, 49], [2.2, 58], [4.2, 41]], 0.42); },
+    answer() { const t = now(); call(hall.deep.node, t, [[0, 98], [1.6, 147], [3.4, 87]], 0.5); call(hall.room, t, [[0, 98], [1.6, 147], [3.4, 87]], 0.05); },
+    blow() {
+      const t = now(); audio.burst(hall.in, { time: t, dur: 1.5, freq: 620, Q: 0.5, gain: 0.75, attack: 0.05, noise: 'pink', sweepTo: 1500 }); audio.burst(hall.in, { time: t, dur: 0.9, freq: 160, Q: 0.7, type: 'lowpass', gain: 0.5, attack: 0.03, noise: 'brown' });
+      for (let i = 0; i < 16; i++) pageTurn(shaft.node, t + 0.5 + i * R(0.3, 0.6), R(0.5, 1));
+    },
+    fluke() { const t = now(); wings(t, 4.6, 0.20, 240, 1.6, 0.9); audio.chirp(hall.in, { time: t + 1.4, f0: 70, f1: 28, dur: 3.2, gain: 0.34 }); },
+    rivers() { const t = now(); wings(t, 8, 0.36, 1100, 2.6, 11); wings(t, 7, 0.18, 380, 2.6, 6); },
+    home() { // every book in its place, the last ones singly
+      const t = now(); for (let i = 0; i < 120; i++) knock(t + 3.6 * Math.random() ** 1.2, R(0.04, 0.12)); for (const s of [3.9, 4.25, 5.1]) knock(t + s, 0.14);
+      const gone = hall; hall = null; setTimeout(() => { gone.out.disconnect(); gone.in.disconnect(); }, 14000);
+    },
+  };
+  // the moment can be joined at any second, so whichever cue comes first opens the hall
+  world.userData = { ...world.userData, cues: Object.fromEntries(Object.entries(cues).map(([k, play]) => [k, () => { if (!audio.muted) { enter(); play(); } }])) };
 }
