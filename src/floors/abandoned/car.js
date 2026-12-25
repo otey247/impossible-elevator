@@ -72,7 +72,7 @@ export function buildCar(world) {
   const lamp = lights.key, fill = lights.fill;
   const bright = { lamp: lamp.intensity, fill: fill.intensity, color: lamp.color.clone(), at: lamp.position.clone() };
   lamp.castShadow = false;
-  for (const l of [lights.spill, lights.tubeLight]) { l?.target?.removeFromParent(); l?.removeFromParent(); }
+  for (const l of [lights.tubeLight]) { l?.target?.removeFromParent(); l?.removeFromParent(); }
 
   return { cab, root, glass, slab, ring, lamp, fill, bright, woodMesh: root.children.find((o) => o.material === made.get(mats.woodMat)), floor, floorMat: twin(mats.floorMat) };
 }
