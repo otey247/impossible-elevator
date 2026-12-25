@@ -114,48 +114,26 @@ export function badgeCanvas() {
   return c;
 }
 
-/** Vertical stains: water running down from the ceiling, rust bleeding from steel. Alpha texture. */
-export function streakCanvas({ w = 512, h = 1024, seed = 1, color = [70, 48, 26], n = 22, maxA = 0.55, top = true } = {}) {
-  const c = canvas(w, h), ctx = c.getContext('2d');
-  const rnd = mulberry32(seed);
-  const [r, g, b] = color;
-  for (let i = 0; i < n; i++) {
-    const x = rnd() * w, ww = 4 + rnd() * 34, len = h * (0.2 + rnd() * 0.75);
-    const y0 = top ? 0 : rnd() * h * 0.5;
-    const gr = ctx.createLinearGradient(0, y0, 0, y0 + len);
-    const a = maxA * (0.3 + rnd() * 0.7);
-    gr.addColorStop(0, `rgba(${r},${g},${b},${a})`); gr.addColorStop(0.7, `rgba(${r},${g},${b},${a * 0.6})`); gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
-    ctx.fillStyle = gr;
-    ctx.beginPath();
-    ctx.moveTo(x - ww / 2, y0);
-    for (let k = 0; k <= 10; k++) { const t = k / 10; ctx.lineTo(x - ww / 2 * (1 - t * 0.7) + Math.sin(t * 9 + i) * 3, y0 + t * len); }
-    for (let k = 10; k >= 0; k--) { const t = k / 10; ctx.lineTo(x + ww / 2 * (1 - t * 0.7) + Math.sin(t * 9 + i) * 3, y0 + t * len); }
-    ctx.fill();
-    // a darker tide line at the head of the stain
-    ctx.fillStyle = `rgba(${r * 0.6},${g * 0.6},${b * 0.6},${a * 0.8})`; ctx.fillRect(x - ww / 2, y0, ww, 3 + rnd() * 5);
+/** An old web, gathering dust, spun out from the lower left corner. */
+export function webCanvas(size = 512) {
+  const c = canvas(size, size), x = c.getContext('2d'), rnd = mulberry32(8), N = 15;
+  const spoke = (i) => ((i + 0.35 * Math.sin(i * 7.1)) / (N - 1)) * (Math.PI / 2), reach = (i) => size * (0.80 + 0.2 * Math.sin(i * 2.9)) / (Math.cos(spoke(i)) + Math.sin(spoke(i)));
+  x.translate(0, size); x.scale(1, -1); x.strokeStyle = '#fff'; x.lineCap = 'round';
+  const at = (i, d) => [Math.cos(spoke(i)) * d, Math.sin(spoke(i)) * d];
+  for (let i = 0; i < N; i++) { x.globalAlpha = 0.35 + rnd() * 0.3; x.lineWidth = 0.8 + rnd() * 0.8; x.beginPath(); x.moveTo(0, 0); x.lineTo(...at(i, reach(i))); x.stroke(); }
+  for (let k = 3; k < 38; k++) for (let i = 0; i < N - 1; i++) {
+    if (rnd() < 0.20 + k * 0.006) continue; // torn long ago
+    const d = k * size * 0.026 + rnd() * 4, e = d + (rnd() - 0.5) * 9;
+    if (d > reach(i) || e > reach(i + 1)) continue;
+    const p = at(i, d), q = at(i + 1, e), m = 0.90 - 0.05 * rnd();
+    x.globalAlpha = 0.16 + rnd() * 0.28; x.lineWidth = 0.6 + rnd() * 0.7;
+    x.beginPath(); x.moveTo(...p); x.quadraticCurveTo(((p[0] + q[0]) / 2) * m, ((p[1] + q[1]) / 2) * m, ...q); x.stroke();
   }
-  // blotches
-  for (let i = 0; i < n * 2; i++) {
-    const x = rnd() * w, y = rnd() * h * (top ? 0.35 : 1), rr = 6 + rnd() * 40;
-    const gr = ctx.createRadialGradient(x, y, 0, x, y, rr);
-    gr.addColorStop(0, `rgba(${r},${g},${b},${maxA * 0.5 * rnd()})`); gr.addColorStop(1, `rgba(${r},${g},${b},0)`);
-    ctx.fillStyle = gr; ctx.fillRect(x - rr, y - rr, rr * 2, rr * 2);
-  }
-  return c;
-}
-
-/** Moss / mould patches with alpha (for floor corners and wall bases). */
-export function mossCanvas(seed = 3, size = 512) {
-  const c = canvas(size, size), ctx = c.getContext('2d');
-  const rnd = mulberry32(seed);
-  for (let i = 0; i < 900; i++) {
-    const a = rnd() * Math.PI * 2, d = Math.pow(rnd(), 0.7) * size * 0.45;
-    const x = size / 2 + Math.cos(a) * d, y = size / 2 + Math.sin(a) * d * 0.8;
-    const r = 2 + rnd() * 10 * (1 - d / (size * 0.5));
-    const gch = 60 + Math.floor(rnd() * 60);
-    ctx.fillStyle = `rgba(${30 + Math.floor(rnd() * 30)},${gch},${20 + Math.floor(rnd() * 20)},${0.25 + rnd() * 0.6})`;
-    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
-  }
+  // dust and what the spider left
+  for (let i = 0; i < 260; i++) { const a = rnd() * 1.57, d = Math.pow(rnd(), 1.3) * size * 0.85; x.globalAlpha = 0.10 + rnd() * 0.45; x.fillStyle = '#fff'; x.beginPath(); x.arc(Math.cos(a) * d, Math.sin(a) * d, 0.6 + rnd() * rnd() * 3.4, 0, 6.283); x.fill(); }
+  const g = x.createRadialGradient(0, 0, 0, 0, 0, size * 0.5);
+  g.addColorStop(0, 'rgba(255,255,255,0.42)'); g.addColorStop(0.35, 'rgba(255,255,255,0.13)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  x.globalAlpha = 1; x.fillStyle = g; x.fillRect(0, 0, size, size);
   return c;
 }
 
